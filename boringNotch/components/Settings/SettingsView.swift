@@ -1,3 +1,4 @@
+import CoreGraphics
 //
 //  SettingsView.swift
 //  boringNotch
@@ -29,6 +30,9 @@ struct SettingsView: View {
             List(selection: $selectedTab) {
                 NavigationLink(value: "General") {
                     Label("General", systemImage: "gear")
+                }
+                NavigationLink(value: "Features") {
+                    Label("Features", systemImage: "switch.2")
                 }
                 NavigationLink(value: "Appearance") {
                     Label("Appearance", systemImage: "eye")
@@ -73,6 +77,8 @@ struct SettingsView: View {
                 switch selectedTab {
                 case "General":
                     GeneralSettings()
+                case "Features":
+                    NotchifyFeatureSettings()
                 case "Appearance":
                     Appearance()
                 case "Media":
@@ -124,6 +130,49 @@ struct SettingsView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("AccentColorChanged"))) { _ in
             accentColorUpdateTrigger = UUID()
         }
+    }
+}
+
+struct NotchifyFeatureSettings: View {
+    @AppStorage("notchify.showMusic") private var music = true
+    @AppStorage("notchify.showAppShortcuts") private var appShortcuts = true
+    @AppStorage("notchify.showFocus") private var focus = true
+    @AppStorage("notchify.showFocusCountdown") private var focusCountdown = true
+    @AppStorage("notchify.showNotes") private var notes = true
+    @AppStorage("notchify.showReminders") private var reminders = true
+    @AppStorage("notchify.showQuotes") private var quotes = true
+    @AppStorage("notchify.buddyReminders") private var buddyReminders = true
+    @AppStorage("notchify.voiceCapture") private var voiceCapture = true
+    @AppStorage("notchify.focusAlerts") private var focusAlerts = true
+
+    var body: some View {
+        Form {
+            Section("Shown in the notch") {
+                Toggle("Music player", isOn: $music)
+                Toggle("App shortcuts", isOn: $appShortcuts)
+                Defaults.Toggle(key: .enableLyrics) { Text("Live lyrics") }
+                    .disabled(!music)
+                Defaults.Toggle(key: .showCalendar) { Text("Calendar") }
+                Defaults.Toggle(key: .showNotHumanFace) { Text("Buddy when music is idle") }
+                Toggle("Buddy wellness reminders", isOn: $buddyReminders)
+                Toggle("Pomodoro", isOn: $focus)
+                Toggle("Countdown beside the notch", isOn: $focusCountdown)
+                    .disabled(!focus)
+                Toggle("Notes", isOn: $notes)
+                Toggle("Reminders", isOn: $reminders)
+                Defaults.Toggle(key: .boringShelf) { Text("File shelf") }
+                Toggle("Motivational quotes", isOn: $quotes)
+            }
+            Section("Capture and alerts") {
+                Toggle("Voice capture", isOn: $voiceCapture)
+                    .onChange(of: voiceCapture) { _, enabled in
+                        if !enabled, NotchifyNotes.shared.recording { NotchifyNotes.shared.stop() }
+                    }
+                Toggle("Pomodoro notifications", isOn: $focusAlerts)
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Features")
     }
 }
 
@@ -468,37 +517,36 @@ struct HUD: View {
     @Default(.enableGradient) var enableGradient
     @Default(.optionKeyAction) var optionKeyAction
     @ObservedObject var coordinator = BoringViewCoordinator.shared
-    @State private var accessibilityAuthorized = false
     var body: some View {
         Form {
             Section {
                 Defaults.Toggle(key: .hudReplacement) {
                    Text("Replace system HUD")
                 }
-                .disabled(!accessibilityAuthorized)
-                .help("Enable Accessibility in System Settings → Privacy & Security → Accessibility")
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    Task { @MainActor in
-                        let helper = await XPCHelperClient.shared.isAccessibilityAuthorized()
-                            accessibilityAuthorized = helper
-                        }
+                switch coordinator.hudStatus {
+                case .off:
+                    EmptyView()
+                case .ready:
+                    Label("Media-key listener is active", systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                case .needsAccessibility:
+                    Text("Allow the running notchify-macos app in Privacy & Security → Accessibility.")
+                        .foregroundStyle(.secondary)
+                    Button("Open Accessibility settings") {
+                        MediaKeyInterceptor.shared.requestAccessibilityAuthorization()
+                        openPrivacyPane("Accessibility")
                     }
-
-                if !accessibilityAuthorized {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Accessibility access is required to replace the system HUD.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        HStack(spacing: 12) {
-                            Button("Request Accessibility") {
-                                // Use unsandboxed XPC helper if available so the system prompt is shown
-                                XPCHelperClient.shared.requestAccessibilityAuthorization()
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
+                case .needsInputMonitoring:
+                    Text("Accessibility is enabled. macOS is asking for Input Monitoring to listen for media keys.")
+                        .foregroundStyle(.secondary)
+                    Button("Open Input Monitoring settings") {
+                        _ = CGRequestListenEventAccess()
+                        openPrivacyPane("ListenEvent")
                     }
-                    .padding(.top, 6)
+                case .unavailable:
+                    Text("macOS did not start the media-key listener. Reopen notchify-macos after changing its permissions.")
+                        .foregroundStyle(.secondary)
+                    Button("Check again") { coordinator.refreshHUDStatus() }
                 }
                 Picker("Option key behaviour", selection: $optionKeyAction) {
                     ForEach(OptionKeyAction.allCases) { opt in
@@ -544,13 +592,15 @@ struct HUD: View {
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("HUDs")
-        .task {
-            accessibilityAuthorized = await XPCHelperClient.shared.isAccessibilityAuthorized()
+        .onAppear { coordinator.refreshHUDStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            coordinator.refreshHUDStatus()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .accessibilityAuthorizationChanged)) { notification in
-            if let granted = notification.userInfo?["granted"] as? Bool {
-                accessibilityAuthorized = granted
-            }
+    }
+
+    private func openPrivacyPane(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
+            NSWorkspace.shared.open(url)
         }
     }
 }
@@ -563,7 +613,6 @@ struct Media: View {
     @Default(.enableSneakPeek) private var enableSneakPeek
     @Default(.sneakPeekStyles) var sneakPeekStyles
 
-    @Default(.enableLyrics) var enableLyrics
 
     var body: some View {
         Form {
@@ -643,12 +692,6 @@ struct Media: View {
             
             Section {
                 MusicSlotConfigurationView()
-                Defaults.Toggle(key: .enableLyrics) {
-                    HStack {
-                        Text("Show lyrics below artist name")
-                        customBadge(text: "Beta")
-                    }
-                }
             } header: {
                 Text("Media controls")
             }  footer: {
@@ -834,18 +877,6 @@ struct About: View {
                 HStack(spacing: 30) {
                     Spacer(minLength: 0)
                     Button {
-                        NSWorkspace.shared.open(sponsorPage)
-                    } label: {
-                        VStack(spacing: 5) {
-                            Image(systemName: "cup.and.saucer.fill")
-                                .imageScale(.large)
-                            Text("Support Us")
-                                .foregroundStyle(.white)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    Spacer(minLength: 0)
-                    Button {
                         NSWorkspace.shared.open(productPage)
                     } label: {
                         VStack(spacing: 5) {
@@ -864,7 +895,7 @@ struct About: View {
             }
             VStack(spacing: 0) {
                 Divider()
-                Text("Made with 🫶🏻 by not so boring not.people")
+                Text("notchify-macos · GPL-3.0")
                     .foregroundStyle(.secondary)
                     .padding(.top, 5)
                     .padding(.bottom, 7)
@@ -1363,7 +1394,7 @@ struct Appearance: View {
                         .tag(MirrorShapeEnum.rectangle)
                 }
                 Defaults.Toggle(key: .showNotHumanFace) {
-                    Text("Show cool face animation while inactive")
+                    Text("Show Buddy when music is idle")
                 }
             } header: {
                 HStack {

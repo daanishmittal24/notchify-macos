@@ -16,6 +16,14 @@ protocol CalendarServiceProviding {
     func events(from start: Date, to end: Date, calendars: [String]) async -> [EventModel]
 }
 
+struct ReminderSummary: Identifiable, Sendable {
+    let id: String
+    let title: String
+    let list: String
+    let due: Date?
+    let isAllDay: Bool
+}
+
 class CalendarService: CalendarServiceProviding {
     private let store = EKEventStore()
     
@@ -107,6 +115,29 @@ class CalendarService: CalendarServiceProviding {
         }
     }
     
+    func unfinishedReminders() async -> [ReminderSummary] {
+        guard hasAccess(to: .reminder) else { return [] }
+        let predicate = store.predicateForIncompleteReminders(withDueDateStarting: nil, ending: nil, calendars: nil)
+        return await withCheckedContinuation { continuation in
+            store.fetchReminders(matching: predicate) { reminders in
+                let items = (reminders ?? []).map { reminder in
+                    let due = reminder.dueDateComponents
+                    return ReminderSummary(
+                        id: reminder.calendarItemIdentifier,
+                        title: reminder.title ?? "",
+                        list: reminder.calendar?.title ?? "",
+                        due: due.flatMap { ($0.calendar ?? Calendar.current).date(from: $0) },
+                        isAllDay: due?.hour == nil
+                    )
+                }
+                continuation.resume(returning: items.sorted {
+                    if $0.due != $1.due { return ($0.due ?? .distantFuture) < ($1.due ?? .distantFuture) }
+                    return $0.title.localizedStandardCompare($1.title) == .orderedAscending
+                })
+            }
+        }
+    }
+
     func setReminderCompleted(reminderID: String, completed: Bool) async {
         guard let reminder = store.calendarItem(withIdentifier: reminderID) as? EKReminder else { return }
         reminder.isCompleted = completed

@@ -25,44 +25,56 @@ final class MediaKeyInterceptor {
 
     private init() {}
 
-    func isAccessibilityAuthorized() -> Bool {
-        return AXIsProcessTrusted()
+    enum Status {
+        case off, ready, needsAccessibility, needsInputMonitoring, unavailable
     }
 
-    func start(requireAccessibility: Bool = true, promptIfNeeded: Bool = false) {
-        guard eventTap == nil else { return }
+    func requestAccessibilityAuthorization() {
+        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        _ = AXIsProcessTrustedWithOptions(options)
+    }
 
-        if requireAccessibility && !isAccessibilityAuthorized() {
-            if promptIfNeeded {
-                Task { @MainActor in
-                    let granted = await self.ensureAccessibilityAuthorization(promptIfNeeded: true)
-                    if granted {
-                        // Start again but don't prompt now
-                        self.start(requireAccessibility: false, promptIfNeeded: false)
-                    }
-                }
+    func start() -> Status {
+        guard AXIsProcessTrusted() else {
+            stop()
+            return .needsAccessibility
+        }
+        if let eventTap {
+            if !CGEvent.tapIsEnabled(tap: eventTap) {
+                CGEvent.tapEnable(tap: eventTap, enable: true)
             }
-            return
+            return .ready
         }
 
-        let mask = (1 << kSystemDefinedEventType.rawValue)
-        eventTap = CGEvent.tapCreate(
+        let mask = CGEventMask(1) << kSystemDefinedEventType.rawValue
+        let tap = CGEvent.tapCreate(
             tap: .cghidEventTap,
             place: .headInsertEventTap,
             options: .defaultTap,
-            eventsOfInterest: CGEventMask(mask),
-            callback: { _, type, cgEvent, userInfo in
-                guard let userInfo else { return Unmanaged.passRetained(cgEvent) }
+            eventsOfInterest: mask,
+            callback: { _, type, event, userInfo in
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let interceptor = Unmanaged<MediaKeyInterceptor>.fromOpaque(userInfo).takeUnretainedValue()
-                return interceptor.handleSystemDefined(event: cgEvent)
+                switch type {
+                case .tapDisabledByTimeout, .tapDisabledByUserInput:
+                    if let tap = interceptor.eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                    return Unmanaged.passUnretained(event)
+                case kSystemDefinedEventType:
+                    return interceptor.handleSystemDefined(event: event)
+                default:
+                    return Unmanaged.passUnretained(event)
+                }
             },
             userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         )
-        if let eventTap {
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-            if let runLoopSource { CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
-            CGEvent.tapEnable(tap: eventTap, enable: true)
+        guard let tap, let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            return CGPreflightListenEventAccess() ? .unavailable : .needsInputMonitoring
         }
+        eventTap = tap
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return .ready
     }
 
     func stop() {
@@ -72,18 +84,9 @@ final class MediaKeyInterceptor {
         eventTap = nil
     }
 
-      func requestAccessibilityAuthorization() {
-          XPCHelperClient.shared.requestAccessibilityAuthorization()
-    }
-
-    func ensureAccessibilityAuthorization(promptIfNeeded: Bool = false) async -> Bool {
-        await XPCHelperClient.shared.ensureAccessibilityAuthorization(promptIfNeeded: promptIfNeeded)
-    }
-
-
     private func handleSystemDefined(event cgEvent: CGEvent) -> Unmanaged<CGEvent>? {
         guard let nsEvent = NSEvent(cgEvent: cgEvent), nsEvent.type == .systemDefined, nsEvent.subtype.rawValue == 8 else {
-            return Unmanaged.passRetained(cgEvent)
+            return Unmanaged.passUnretained(cgEvent)
         }
         let data1 = nsEvent.data1
         let keyCode = (data1 & 0xFFFF_0000) >> 16
@@ -93,9 +96,9 @@ final class MediaKeyInterceptor {
         // Only handle the key-down event to avoid duplicate handling.
         let isKeyDown = (stateByte == 0xA)
 
-        guard isKeyDown else { return Unmanaged.passRetained(cgEvent) }
+        guard isKeyDown else { return Unmanaged.passUnretained(cgEvent) }
         guard let nx = NXKeyType(rawValue: keyCode) else {
-                return Unmanaged.passRetained(cgEvent)
+                return Unmanaged.passUnretained(cgEvent)
             }
         // Inspect modifier flags to support option/shift/command behaviors
         let flags = nsEvent.modifierFlags

@@ -14,6 +14,77 @@ let defaultImage: NSImage = .init(
     accessibilityDescription: "Album Art"
 )!
 
+struct TimedWord: Equatable, Sendable {
+    let time: TimeInterval
+    let text: String
+}
+
+struct TimedLyric: Equatable, Sendable {
+    let time: TimeInterval
+    let text: String
+    let words: [TimedWord]
+
+    private static let lineTag = #/\[(\d+:\d{2}(?:\.\d{1,3})?)\]/#
+    private static let wordTag = #/<(\d+:\d{2}(?:\.\d{1,3})?)>/#
+    private static let offsetTag = #/\[offset:([+-]?\d+)\]/#
+
+    static func parse(_ source: String) -> [TimedLyric] {
+        let offset = source.firstMatch(of: offsetTag).flatMap { Double($0.1) }.map { $0 / 1_000 } ?? 0
+        var lyrics: [TimedLyric] = []
+        for row in source.split(whereSeparator: \.isNewline) {
+            var rest = row.trimmingCharacters(in: .whitespaces)
+            var times: [TimeInterval] = []
+            while let tag = rest.prefixMatch(of: lineTag), let time = seconds(tag.1) {
+                times.append(time)
+                rest = String(rest[tag.range.upperBound...]).trimmingCharacters(in: .whitespaces)
+            }
+            guard let first = times.first else { continue }
+            let text = rest.replacing(wordTag, with: "")
+            let tags = rest.matches(of: wordTag)
+            for start in times {
+                var words: [TimedWord] = []
+                if let firstTag = tags.first {
+                    let prefix = String(rest[..<firstTag.range.lowerBound])
+                    if !prefix.isEmpty { words.append(TimedWord(time: max(0, start + offset), text: prefix)) }
+                    for (index, tag) in tags.enumerated() {
+                        let end = index + 1 < tags.count ? tags[index + 1].range.lowerBound : rest.endIndex
+                        let value = String(rest[tag.range.upperBound..<end])
+                        if let time = seconds(tag.1), !value.isEmpty {
+                            words.append(TimedWord(time: max(0, time + start - first + offset), text: value))
+                        }
+                    }
+                }
+                lyrics.append(TimedLyric(time: max(0, start + offset), text: text, words: words))
+            }
+        }
+        // Resolve equal timestamps in source order, keeping the last active line.
+        return lyrics.sorted { $0.time < $1.time }
+    }
+
+    private static func seconds(_ value: Substring) -> TimeInterval? {
+        let components = value.split(separator: ":", maxSplits: 1)
+        guard components.count == 2, let minutes = Double(components[0]),
+              let seconds = Double(components[1]), seconds < 60 else { return nil }
+        return 60 * minutes + seconds
+    }
+
+    static func active(in lines: [TimedLyric], at elapsed: TimeInterval) -> TimedLyric? {
+        var lower = 0
+        var upper = lines.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if lines[middle].time <= elapsed {
+                lower = middle + 1
+            } else {
+                upper = middle
+            }
+        }
+        return lower > 0 ? lines[lower - 1] : nil
+    }
+
+
+}
+
 class MusicManager: ObservableObject {
     // MARK: - Properties
     static let shared = MusicManager()
@@ -50,9 +121,30 @@ class MusicManager: ObservableObject {
     @Published var usingAppIconForArtwork: Bool = false
     @Published var currentLyrics: String = ""
     @Published var isFetchingLyrics: Bool = false
-    @Published var syncedLyrics: [(time: Double, text: String)] = []
+    @Published private(set) var syncedLyrics: [TimedLyric] = []
     @Published var canFavoriteTrack: Bool = false
     @Published var isFavoriteTrack: Bool = false
+
+    private struct LyricsTrack: Equatable {
+        let bundle: String
+        let title: String
+        let artist: String
+        let album: String
+        let duration: TimeInterval
+    }
+
+    private struct LyricsSearchResult: Decodable {
+        let trackName: String
+        let artistName: String
+        let duration: TimeInterval
+        let albumName: String?
+        let plainLyrics: String?
+        let syncedLyrics: String?
+    }
+
+    private var latestLyricsTrack: LyricsTrack?
+    private var lyricsTrack: LyricsTrack?
+    private var lyricsTask: Task<Void, Never>?
 
     private var artworkData: Data? = nil
 
@@ -77,6 +169,15 @@ class MusicManager: ObservableObject {
             }
             .store(in: &cancellables)
 
+        Defaults.publisher(.enableLyrics)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.fetchLyricsIfAvailable(for: self.latestLyricsTrack)
+                }
+            }
+            .store(in: &cancellables)
+
         // Initialize deprecation check asynchronously
         Task { @MainActor in
             do {
@@ -98,6 +199,7 @@ class MusicManager: ObservableObject {
     
     public func destroy() {
         debounceIdleTask?.cancel()
+        lyricsTask?.cancel()
         cancellables.removeAll()
         controllerCancellables.removeAll()
         flipWorkItem?.cancel()
@@ -212,10 +314,8 @@ class MusicManager: ObservableObject {
                 self.updateArtwork(artwork)
             } else if state.artwork == nil {
                 // Try to use app icon if no artwork but track changed
-                if let appIconImage = AppIconAsNSImage(for: state.bundleIdentifier) {
-                    self.usingAppIconForArtwork = true
-                    self.updateAlbumArt(newAlbumArt: appIconImage)
-                }
+                self.usingAppIconForArtwork = true
+                self.updateAlbumArt(newAlbumArt: AppIconAsNSImage(for: state.bundleIdentifier) ?? defaultImage)
             }
             self.artworkData = state.artwork
 
@@ -231,10 +331,13 @@ class MusicManager: ObservableObject {
             if !state.title.isEmpty && !state.artist.isEmpty && state.isPlaying {
                 self.updateSneakPeek()
             }
-
-            // Fetch lyrics on content change
-            self.fetchLyricsIfAvailable(bundleIdentifier: state.bundleIdentifier, title: state.title, artist: state.artist)
         }
+
+        latestLyricsTrack = state.title.isEmpty ? nil : LyricsTrack(
+            bundle: state.bundleIdentifier, title: state.title, artist: state.artist,
+            album: state.album, duration: state.duration.isFinite ? max(0, state.duration.rounded()) : 0
+        )
+        fetchLyricsIfAvailable(for: latestLyricsTrack)
 
         let timeChanged = state.currentTime != self.elapsedTime
         let durationChanged = state.duration != self.songDuration
@@ -338,163 +441,116 @@ class MusicManager: ObservableObject {
     }
 
     // MARK: - Lyrics
-    private func fetchLyricsIfAvailable(bundleIdentifier: String?, title: String, artist: String) {
-        guard Defaults[.enableLyrics], !title.isEmpty else {
-            DispatchQueue.main.async {
-                self.isFetchingLyrics = false
-                self.currentLyrics = ""
-            }
-            return
-        }
+    @MainActor
+    private func fetchLyricsIfAvailable(for track: LyricsTrack?) {
+        let enabledTrack = Defaults[.enableLyrics] ? track : nil
+        guard lyricsTrack != enabledTrack else { return }
+        lyricsTrack = enabledTrack
+        lyricsTask?.cancel()
+        lyricsTask = nil
+        syncedLyrics = []
+        currentLyrics = ""
+        isFetchingLyrics = enabledTrack != nil
+        guard let enabledTrack else { return }
 
-        // Prefer native Apple Music lyrics when available
-        if let bundleIdentifier = bundleIdentifier, bundleIdentifier.contains("com.apple.Music") {
-            Task { @MainActor in
-                self.isFetchingLyrics = true
-                self.currentLyrics = ""
-                do {
-                    let script = """
-                    tell application \"Music\"
-                        if it is running then
-                            if player state is playing or player state is paused then
-                                try
-                                    set l to lyrics of current track
-                                    if l is missing value then
-                                        return \"\"
-                                    else
-                                        return l
-                                    end if
-                                on error
-                                    return \"\"
-                                end try
-                            else
-                                return \"\"
-                            end if
-                        else
-                            return \"\"
-                        end if
-                    end tell
-                    """
-                    if let result = try await AppleScriptHelper.execute(script), let lyricsString = result.stringValue, !lyricsString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        self.currentLyrics = lyricsString.trimmingCharacters(in: .whitespacesAndNewlines)
-                        self.isFetchingLyrics = false
-                        self.syncedLyrics = []
-                        return
-                    }
-                } catch {
-                    // fall through to web lookup
-                }
-                await self.fetchLyricsFromWeb(title: title, artist: artist)
+        lyricsTask = Task { @MainActor [weak self] in
+            let native = await Self.nativeLyrics(for: enabledTrack)
+            guard !Task.isCancelled else { return }
+            let nativeTimed = TimedLyric.parse(native)
+            let hasNativeTiming = nativeTimed.contains { !$0.text.isEmpty }
+            let match = hasNativeTiming ? nil : await Self.lookupLyrics(for: enabledTrack)
+            guard !Task.isCancelled, let self, self.lyricsTrack == enabledTrack else { return }
+            if let match, !match.lines.isEmpty {
+                self.syncedLyrics = match.lines
+            } else {
+                self.syncedLyrics = nativeTimed
             }
-        } else {
-            Task { @MainActor in
-                self.isFetchingLyrics = true
-                self.currentLyrics = ""
-                await self.fetchLyricsFromWeb(title: title, artist: artist)
+            let timedText = self.syncedLyrics.map(\.text).joined(separator: "\n")
+            if !timedText.isEmpty {
+                self.currentLyrics = timedText
+            } else {
+                self.currentLyrics = native.isEmpty ? match?.plain ?? "" : native
             }
+            self.isFetchingLyrics = false
         }
-    }
-
-    private func normalizedQuery(_ string: String) -> String {
-        string
-            .folding(options: .diacriticInsensitive, locale: .current)
-            .replacingOccurrences(of: "\u{FFFD}", with: "")
     }
 
     @MainActor
-    private func fetchLyricsFromWeb(title: String, artist: String) async {
-        let cleanTitle = normalizedQuery(title)
-        let cleanArtist = normalizedQuery(artist)
-        guard let encodedTitle = cleanTitle.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let encodedArtist = cleanArtist.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            return
-        }
-
-        // LRCLIB simple search (no auth): https://lrclib.net/api/search?track_name=...&artist_name=...
-        let urlString = "https://lrclib.net/api/search?track_name=\(encodedTitle)&artist_name=\(encodedArtist)"
-        guard let url = URL(string: urlString) else {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            return
-        }
-        do {
-            let (data, response) = try await URLSession.shared.data(from: url)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                self.currentLyrics = ""
-                self.isFetchingLyrics = false
-                return
-            }
-            if let jsonArray = try JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-               let first = jsonArray.first {
-                // Prefer plain lyrics (syncedLyrics may also be present)
-                let plain = (first["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let synced = (first["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let resolved = plain.isEmpty ? synced : plain
-                self.currentLyrics = resolved
-                self.isFetchingLyrics = false
-                if !synced.isEmpty {
-                    self.syncedLyrics = self.parseLRC(synced)
-                } else {
-                    self.syncedLyrics = []
-                }
-            } else {
-                self.currentLyrics = ""
-                self.isFetchingLyrics = false
-                self.syncedLyrics = []
-            }
-        } catch {
-            self.currentLyrics = ""
-            self.isFetchingLyrics = false
-            self.syncedLyrics = []
-        }
+    private static func nativeLyrics(for track: LyricsTrack) async -> String {
+        guard track.bundle == "com.apple.Music" else { return "" }
+        let script = """
+        tell application "Music"
+            if it is running then
+                if player state is playing or player state is paused then
+                    try
+                        set trackLyrics to lyrics of current track
+                        if trackLyrics is not missing value then return trackLyrics
+                    end try
+                end if
+            end if
+        end tell
+        return ""
+        """
+        guard let result = try? await AppleScriptHelper.execute(script) else { return "" }
+        return result.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    // MARK: - Synced lyrics helpers
-    private func parseLRC(_ lrc: String) -> [(time: Double, text: String)] {
-        var result: [(Double, String)] = []
-        lrc.split(separator: "\n").forEach { lineSub in
-            let line = String(lineSub)
-            // Match [mm:ss.xx] or [m:ss]
-            let pattern = #"\[(\d{1,2}):(\d{2})(?:\.(\d{1,2}))?\]"#
-            guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
-            let nsLine = line as NSString
-            if let match = regex.firstMatch(in: line, range: NSRange(location: 0, length: nsLine.length)) {
-                let minStr = nsLine.substring(with: match.range(at: 1))
-                let secStr = nsLine.substring(with: match.range(at: 2))
-                let csRange = match.range(at: 3)
-                let centiStr = csRange.location != NSNotFound ? nsLine.substring(with: csRange) : "0"
-                let minutes = Double(minStr) ?? 0
-                let seconds = Double(secStr) ?? 0
-                let centis = Double(centiStr) ?? 0
-                let time = minutes * 60 + seconds + centis / 100.0
-                let textStart = match.range.location + match.range.length
-                let text = nsLine.substring(from: textStart).trimmingCharacters(in: .whitespaces)
-                if !text.isEmpty {
-                    result.append((time, text))
-                }
-            }
+    private static func lookupLyrics(for track: LyricsTrack) async -> (plain: String, lines: [TimedLyric])? {
+        let title = track.title.replacingOccurrences(
+            of: #"\s*[\(\[](?:official\s+)?(?:music\s+)?(?:video|audio|lyric video|lyrics)[\)\]]\s*$"#,
+            with: "", options: [.regularExpression, .caseInsensitive]
+        )
+        let artist = track.artist.replacingOccurrences(of: #"\s+-\s+Topic$"#, with: "", options: .regularExpression)
+        var components = URLComponents(string: "https://lrclib.net/api/search")
+        var query = [URLQueryItem(name: "track_name", value: title)]
+        if !artist.isEmpty { query.append(URLQueryItem(name: "artist_name", value: artist)) }
+        components?.queryItems = query
+        guard let url = components?.url else { return nil }
+
+        var request = URLRequest(url: url, timeoutInterval: 12)
+        request.setValue("notchify-macos/2.8", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let candidates = try? JSONDecoder().decode([LyricsSearchResult].self, from: data) else { return nil }
+
+        let titleKey = normalizedLyricsMetadata(title)
+        let artistKey = normalizedLyricsMetadata(artist)
+        let matching = candidates.filter {
+            normalizedLyricsMetadata($0.trackName) == titleKey
+                && (artistKey.isEmpty || normalizedLyricsMetadata($0.artistName) == artistKey)
         }
-        return result.sorted { $0.0 < $1.0 }
+        let albumKey = normalizedLyricsMetadata(track.album)
+        let closeDuration = matching.filter { track.duration == 0 || abs($0.duration - track.duration) <= 4 }
+        let ranked = closeDuration.sorted {
+            let lhsAlbum = !albumKey.isEmpty && normalizedLyricsMetadata($0.albumName ?? "") == albumKey
+            let rhsAlbum = !albumKey.isEmpty && normalizedLyricsMetadata($1.albumName ?? "") == albumKey
+            if lhsAlbum != rhsAlbum { return lhsAlbum }
+            return abs($0.duration - track.duration) < abs($1.duration - track.duration)
+        }
+        for candidate in ranked {
+            let lines = TimedLyric.parse(candidate.syncedLyrics ?? "")
+            if lines.contains(where: { !$0.text.isEmpty }) { return (candidate.plainLyrics ?? "", lines) }
+        }
+        guard let plain = (ranked.isEmpty ? matching : ranked).compactMap(\.plainLyrics).first(where: { !$0.isEmpty }) else { return nil }
+        return (plain, [])
     }
 
-    func lyricLine(at elapsed: Double) -> String {
-        guard !syncedLyrics.isEmpty else { return currentLyrics }
-        // Binary search for last line with time <= elapsed
-        var low = 0
-        var high = syncedLyrics.count - 1
-        var idx = 0
-        while low <= high {
-            let mid = (low + high) / 2
-            if syncedLyrics[mid].time <= elapsed {
-                idx = mid
-                low = mid + 1
-            } else {
-                high = mid - 1
-            }
-        }
-        return syncedLyrics[idx].text
+    private static func normalizedLyricsMetadata(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    func timedLyric(at elapsed: TimeInterval) -> TimedLyric? {
+        TimedLyric.active(in: syncedLyrics, at: elapsed)
+    }
+
+    func lyricPlaybackTime(at date: Date) -> TimeInterval {
+        estimatedPlaybackPosition(at: date)
+    }
+
+    func lyricLine(at elapsed: TimeInterval) -> String {
+        syncedLyrics.isEmpty ? currentLyrics : timedLyric(at: elapsed)?.text ?? ""
     }
 
     private func triggerFlipAnimation() {
@@ -517,15 +573,16 @@ class MusicManager: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
-            if let artworkImage = NSImage(data: artworkData) {
-                DispatchQueue.main.async { [weak self] in
-                    self?.usingAppIconForArtwork = false
-                    self?.updateAlbumArt(newAlbumArt: artworkImage)
-                }
+            let artworkImage = NSImage(data: artworkData)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.artworkData == artworkData else { return }
+                self.usingAppIconForArtwork = artworkImage == nil
+                self.updateAlbumArt(newAlbumArt: artworkImage ?? defaultImage)
             }
         }
     }
 
+    @MainActor
     private func updateIdleState(state: Bool) {
         if state {
             isPlayerIdle = false
@@ -534,7 +591,9 @@ class MusicManager: ObservableObject {
             debounceIdleTask?.cancel()
             debounceIdleTask = Task { [weak self] in
                 guard let self = self else { return }
-                try? await Task.sleep(for: .seconds(Defaults[.waitInterval]))
+                do {
+                    try await Task.sleep(for: .seconds(Defaults[.waitInterval]))
+                } catch { return }
                 withAnimation {
                     self.isPlayerIdle = !self.isPlaying
                 }
@@ -556,11 +615,10 @@ class MusicManager: ObservableObject {
 
     // MARK: - Playback Position Estimation
     public func estimatedPlaybackPosition(at date: Date = Date()) -> TimeInterval {
-        guard isPlaying else { return min(elapsedTime, songDuration) }
-
-        let timeDifference = date.timeIntervalSince(timestampDate)
-        let estimated = elapsedTime + (timeDifference * playbackRate)
-        return min(max(0, estimated), songDuration)
+        let progresses = isPlaying && timestampDate != .distantPast
+        let delta = progresses ? max(0, date.timeIntervalSince(timestampDate)) * playbackRate : 0
+        let elapsed = max(0, elapsedTime + delta)
+        return songDuration > 0 ? min(elapsed, songDuration) : elapsed
     }
 
     func calculateAverageColor() {
@@ -576,7 +634,7 @@ class MusicManager: ObservableObject {
     private func updateSneakPeek() {
         if isPlaying && Defaults[.enableSneakPeek] {
             if Defaults[.sneakPeekStyles] == .standard {
-                coordinator.toggleSneakPeek(status: true, type: .music)
+                coordinator.toggleSneakPeek(status: true, type: .music, duration: 2)
             } else {
                 coordinator.toggleExpandingView(status: true, type: .music)
             }

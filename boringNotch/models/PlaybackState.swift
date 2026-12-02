@@ -28,6 +28,25 @@ struct PlaybackState {
     var artwork: Data?
     var volume: Double = 0.5
     var isFavorite: Bool = false
+
+    mutating func synchronizeClock(from previous: PlaybackState, position: Double?, at date: Date, trackChanged: Bool) {
+        if let position, position.isFinite, position >= 0 {
+            currentTime = position
+            lastUpdated = date
+        } else if trackChanged {
+            currentTime = 0
+            lastUpdated = date
+        } else if previous.isPlaying != isPlaying || previous.playbackRate != playbackRate {
+            let elapsed = previous.isPlaying && previous.lastUpdated != .distantPast
+                ? max(0, date.timeIntervalSince(previous.lastUpdated)) * previous.playbackRate : 0
+            currentTime = previous.currentTime + elapsed
+            lastUpdated = date
+        } else {
+            currentTime = previous.currentTime
+            lastUpdated = previous.lastUpdated
+        }
+    }
+
 }
 
 extension PlaybackState: Equatable {
@@ -39,6 +58,8 @@ extension PlaybackState: Equatable {
             && lhs.album == rhs.album
             && lhs.currentTime == rhs.currentTime
             && lhs.duration == rhs.duration
+            && lhs.playbackRate == rhs.playbackRate
+            && lhs.volume == rhs.volume
             && lhs.isShuffled == rhs.isShuffled
             && lhs.repeatMode == rhs.repeatMode
             && lhs.artwork == rhs.artwork

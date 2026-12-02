@@ -10,6 +10,37 @@ import Defaults
 import SwiftUI
 
 class BoringViewModel: NSObject, ObservableObject {
+    @Published var panelTab: NotchifyPanel.Tab = .home {
+        didSet {
+            if notchState == .open && panelTab != oldValue {
+                notchSize = expandedPanelSize
+            }
+        }
+    }
+
+    private var expandedPanelSize: CGSize {
+        panelTab == .shelf ? CGSize(width: openNotchSize.width, height: 250) : openNotchSize
+    }
+    private var pointerLeftAt: ContinuousClock.Instant?
+
+    func trackPanelHover(_ inside: Bool, now: ContinuousClock.Instant = .now) {
+        if inside {
+            if let left = pointerLeftAt, now - left >= .seconds(5), !anyDropZoneTargeting {
+                panelTab = .home
+            }
+            pointerLeftAt = nil
+        } else if pointerLeftAt == nil {
+            pointerLeftAt = now
+        }
+    }
+
+    func openShelfForDrag() {
+        guard Defaults[.boringShelf] else { return }
+        pointerLeftAt = nil
+        panelTab = .shelf
+        open()
+    }
+
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @ObservedObject var detector = FullscreenMediaDetector.shared
 
@@ -190,7 +221,7 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     func open() {
-        self.notchSize = openNotchSize
+        self.notchSize = expandedPanelSize
         self.notchState = .open
         
         // Force music information update when notch is opened

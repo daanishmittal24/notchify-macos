@@ -97,7 +97,7 @@ class BoringViewCoordinator: ObservableObject {
     @Published var selectedScreenUUID: String = NSScreen.main?.displayUUID ?? ""
 
     @Published var optionKeyPressed: Bool = true
-    private var accessibilityObserver: Any?
+    @Published private(set) var hudStatus: MediaKeyInterceptor.Status = .off
     private var hudReplacementCancellable: AnyCancellable?
 
     private init() {
@@ -121,78 +121,39 @@ class BoringViewCoordinator: ObservableObject {
         }
         
         selectedScreenUUID = preferredScreenUUID ?? NSScreen.main?.displayUUID ?? ""
-        // Observe changes to accessibility authorization and react accordingly
-        accessibilityObserver = NotificationCenter.default.addObserver(
-            forName: Notification.Name.accessibilityAuthorizationChanged,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self = self else { return }
-                let granted = await XPCHelperClient.shared.isAccessibilityAuthorized()
-                if !granted {
-                    // If permission was revoked, disable HUD replacement
-                    Defaults[.hudReplacement] = false
-                } else {
-                    // If permission granted and user prefers HUD replacement, ensure interceptor is running
-                    if Defaults[.hudReplacement] {
-                        MediaKeyInterceptor.shared.start(requireAccessibility: true, promptIfNeeded: false)
-                    }
-                }
-            }
-        }
-
-        // Observe changes to hudReplacement
         hudReplacementCancellable = Defaults.publisher(.hudReplacement)
-            .sink { [weak self] change in
-                Task { @MainActor in
-                    guard let self = self else { return }
-
-                    self.hudEnableTask?.cancel()
-                    self.hudEnableTask = nil
-
-                    if change.newValue {
-                        self.hudEnableTask = Task { @MainActor in
-                            // Check prior authorization so we only restart if permissions were newly granted
-                            let priorAuthorized = await XPCHelperClient.shared.isAccessibilityAuthorized()
-
-                            MediaKeyInterceptor.shared.start(requireAccessibility: true, promptIfNeeded: true)
-
-                            let granted = await MediaKeyInterceptor.shared.ensureAccessibilityAuthorization(promptIfNeeded: false)
-
-                            if Task.isCancelled { return }
-
-                            if granted {
-                                // Restart only if authorization was newly granted
-                                if !priorAuthorized {
-                                    // newly granted; restart
-                                    ApplicationRelauncher.restart()
-                                } else {
-                                    // already granted; no restart needed
-                                }
-                            } else {
-                                Defaults[.hudReplacement] = false
-                            }
-                        }
-                    } else {
-                        MediaKeyInterceptor.shared.stop()
-                    }
-                }
+            .sink { [weak self] _ in
+                Task { @MainActor in self?.updateHUDListener() }
             }
+        updateHUDListener()
+    }
 
-        // On startup, ensure the hudReplacement state reflects current authorization
-        Task { @MainActor in
-            if Defaults[.hudReplacement] {
-                let authorized = await XPCHelperClient.shared.isAccessibilityAuthorized()
-                if !authorized {
-                    Defaults[.hudReplacement] = false
-                } else {
-                    MediaKeyInterceptor.shared.start(requireAccessibility: true, promptIfNeeded: false)
-                }
+    private func updateHUDListener() {
+        hudEnableTask?.cancel()
+        hudEnableTask = nil
+
+        guard Defaults[.hudReplacement] else {
+            MediaKeyInterceptor.shared.stop()
+            hudStatus = .off
+            return
+        }
+        refreshHUDStatus()
+        hudEnableTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) }
+                catch { return }
+                guard let self, !Task.isCancelled else { return }
+                self.refreshHUDStatus()
             }
         }
     }
-    
+
+    func refreshHUDStatus() {
+        guard Defaults[.hudReplacement] else { return }
+        let status = MediaKeyInterceptor.shared.start()
+        if hudStatus != status { hudStatus = status }
+    }
+
     @objc func sneakPeekEvent(_ notification: Notification) {
         let decoder = JSONDecoder()
         if let decodedData = try? decoder.decode(
@@ -227,20 +188,10 @@ class BoringViewCoordinator: ObservableObject {
         status: Bool, type: SneakContentType, duration: TimeInterval = 1.5, value: CGFloat = 0,
         icon: String = ""
     ) {
+        guard type == .music || Defaults[.hudReplacement] else { return }
         sneakPeekDuration = duration
-        if type != .music {
-            // close()
-            if !Defaults[.hudReplacement] {
-                return
-            }
-        }
-        Task { @MainActor in
-            withAnimation(.smooth) {
-                self.sneakPeek.show = status
-                self.sneakPeek.type = type
-                self.sneakPeek.value = value
-                self.sneakPeek.icon = icon
-            }
+        withAnimation(.smooth) {
+            sneakPeek = .init(show: status, type: type, value: value, icon: icon)
         }
 
         if type == .mic {
@@ -258,11 +209,8 @@ class BoringViewCoordinator: ObservableObject {
         sneakPeekTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(duration))
             guard let self = self, !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation {
-                    self.toggleSneakPeek(status: false, type: .music)
-                    self.sneakPeekDuration = 1.5
-                }
+            withAnimation(.smooth) {
+                self.sneakPeek.show = false
             }
         }
     }

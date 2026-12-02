@@ -129,6 +129,10 @@ class CalendarManager: ObservableObject {
     }
         
 
+    func unfinishedReminders() async -> [ReminderSummary] {
+        await calendarService.unfinishedReminders()
+    }
+
     func updateSelectedCalendars() {
         selectedCalendars = allCalendars.filter { getCalendarSelected($0) }
     }

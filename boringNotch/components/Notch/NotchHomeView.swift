@@ -160,6 +160,7 @@ struct MusicControlsView: View {
     @State private var sliderValue: Double = 0
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
+    @Default(.enableLyrics) private var lyricsEnabled
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
 
@@ -167,6 +168,11 @@ struct MusicControlsView: View {
         VStack(alignment: .leading) {
             songInfoAndSlider
             slotToolbar
+            if lyricsEnabled && !musicManager.syncedLyrics.isEmpty {
+                NotchifyLiveLyrics()
+                    .frame(height: 17)
+                    .padding(.leading, 5)
+            }
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -197,39 +203,6 @@ struct MusicControlsView: View {
                 frameWidth: width
             )
             .fontWeight(.medium)
-            if Defaults[.enableLyrics] {
-                TimelineView(.animation(minimumInterval: 0.25)) { timeline in
-                    let currentElapsed: Double = {
-                        guard musicManager.isPlaying else { return musicManager.elapsedTime }
-                        let delta = timeline.date.timeIntervalSince(musicManager.timestampDate)
-                        let progressed = musicManager.elapsedTime + (delta * musicManager.playbackRate)
-                        return min(max(progressed, 0), musicManager.songDuration)
-                    }()
-                    let line: String = {
-                        if musicManager.isFetchingLyrics { return "Loading lyrics…" }
-                        if !musicManager.syncedLyrics.isEmpty {
-                            return musicManager.lyricLine(at: currentElapsed)
-                        }
-                        let trimmed = musicManager.currentLyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-                        return trimmed.isEmpty ? "No lyrics found" : trimmed.replacingOccurrences(of: "\n", with: " ")
-                    }()
-                    let isPersian = line.unicodeScalars.contains { scalar in
-                        let v = scalar.value
-                        return v >= 0x0600 && v <= 0x06FF
-                    }
-                    MarqueeText(
-                        .constant(line),
-                        font: .subheadline,
-                        nsFont: .subheadline,
-                        textColor: musicManager.isFetchingLyrics ? .gray.opacity(0.7) : .gray,
-                        frameWidth: width
-                    )
-                    .font(isPersian ? .custom("Vazirmatn-Regular", size: NSFont.preferredFont(forTextStyle: .subheadline).pointSize) : .subheadline)
-                    .lineLimit(1)
-                    .opacity(musicManager.isPlaying ? 1 : 0)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                }
-            }
         }
     }
 
@@ -463,6 +436,7 @@ struct NotchHomeView: View {
     @ObservedObject var batteryModel = BatteryStatusViewModel.shared
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     let albumArtNamespace: Namespace.ID
+    var showMusic = true
 
     var body: some View {
         Group {
@@ -480,11 +454,17 @@ struct NotchHomeView: View {
 
     private var mainContent: some View {
         HStack(alignment: .top, spacing: (shouldShowCamera && Defaults[.showCalendar]) ? 10 : 15) {
-            MusicPlayerView(albumArtNamespace: albumArtNamespace)
+            if showMusic {
+                MusicPlayerView(albumArtNamespace: albumArtNamespace)
+            }
 
             if Defaults[.showCalendar] {
+                if showMusic {
+                    Rectangle().fill(.white.opacity(0.12)).frame(width: 1, height: 100)
+                        .frame(maxHeight: .infinity, alignment: .center)
+                }
                 CalendarView()
-                    .frame(width: shouldShowCamera ? 170 : 215)
+                    .frame(width: showMusic ? (shouldShowCamera ? 136 : 178) : nil)
                     .onHover { isHovering in
                         vm.isHoveringCalendar = isHovering
                     }
@@ -613,5 +593,117 @@ struct CustomSlider: View {
             )
             .animation(.spring(response: 0.35, dampingFraction: 0.7), value: dragging)
         }
+    }
+}
+
+
+private enum PanelLyricLayout {
+    static let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+
+    static func measuredWidth(_ text: String) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    static func chunks(of text: String, fitting maximum: CGFloat) -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        var start = text.startIndex
+        while start < text.endIndex {
+            if text[start].isWhitespace {
+                start = text.index(after: start)
+                continue
+            }
+            var end = start
+            var lastSpace: String.Index?
+            while end < text.endIndex {
+                let next = text.index(after: end)
+                if end > start && measuredWidth(String(text[start..<next])) > maximum { break }
+                if text[end].isWhitespace { lastSpace = end }
+                end = next
+            }
+            if end < text.endIndex && !text[end].isWhitespace, let lastSpace {
+                end = lastSpace
+            }
+            ranges.append(start..<end)
+            start = end
+        }
+        return ranges
+    }
+
+}
+
+struct NotchifyLiveLyrics: View {
+    @ObservedObject private var music = MusicManager.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geometry in
+            TimelineView(.animation(minimumInterval: 0.10, paused: !music.isPlaying)) { timeline in
+                let elapsed = music.lyricPlaybackTime(at: timeline.date)
+                let line = music.timedLyric(at: elapsed)
+                let chunk = line.flatMap { activeChunk(in: $0, at: elapsed, width: geometry.size.width) }
+                let text = line.map { lyric in chunk.map { String(lyric.text[$0]) } ?? lyric.text }
+                ZStack(alignment: .leading) {
+                    if let line, let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Group {
+                            if line.words.isEmpty {
+                                Text(text)
+                            } else {
+                                Text(highlighted(line: line, chunk: chunk, elapsed: elapsed))
+                            }
+                        }
+                        .font(Font(PanelLyricLayout.font))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .lineLimit(1)
+                        .accessibilityLabel(line.text)
+                        .id(text)
+                        .transition(.opacity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: text)
+            }
+        }
+    }
+
+    private func activeChunk(in line: TimedLyric, at elapsed: TimeInterval, width: CGFloat) -> Range<String.Index>? {
+        guard width > 0, PanelLyricLayout.measuredWidth(line.text) > width else { return nil }
+        let chunks = PanelLyricLayout.chunks(of: line.text, fitting: width)
+        guard chunks.count > 1 else { return chunks.first }
+        let nextLine = music.syncedLyrics.first { $0.time > line.time }?.time
+        let end = nextLine ?? (music.songDuration > line.time ? music.songDuration : line.time + 4)
+        let wordStarts = line.words.reduce(into: [(offset: Int, time: TimeInterval)]()) { starts, word in
+            let offset = (starts.last?.offset ?? 0) + word.text.count
+            starts.append((offset, word.time))
+        }
+        let timedStarts = chunks.dropFirst().compactMap { chunk in
+            let offset = line.text.distance(from: line.text.startIndex, to: chunk.lowerBound)
+            return wordStarts.first { $0.offset > offset }?.time
+        }
+        let useWordTimes = timedStarts.count == chunks.count - 1
+            && zip([line.time] + timedStarts, timedStarts + [end]).allSatisfy { $0 < $1 }
+        if useWordTimes {
+            let index = timedStarts.lastIndex(where: { $0 <= elapsed }).map { $0 + 1 } ?? 0
+            return chunks[index]
+        }
+        let progress = min(1, max(0, (elapsed - line.time) / (end - line.time)))
+        return chunks[min(chunks.count - 1, Int(progress * Double(chunks.count)))]
+    }
+
+    private func highlighted(line: TimedLyric, chunk: Range<String.Index>?, elapsed: TimeInterval) -> AttributedString {
+        let words = line.words
+        let active = words.lastIndex(where: { $0.time <= elapsed })
+        var result = AttributedString()
+        for (index, word) in words.enumerated() {
+            var fragment = AttributedString(word.text)
+            fragment.foregroundColor = active == index ? .mint : active.map { index < $0 } == true ? .white : .white.opacity(0.56)
+            result += fragment
+        }
+        guard let chunk else { return result }
+        let start = line.text.distance(from: line.text.startIndex, to: chunk.lowerBound)
+        let length = line.text.distance(from: chunk.lowerBound, to: chunk.upperBound)
+        guard start + length <= result.characters.count else { return AttributedString(String(line.text[chunk])) }
+        let lower = result.characters.index(result.startIndex, offsetBy: start)
+        let upper = result.characters.index(lower, offsetBy: length)
+        return AttributedString(result[lower..<upper])
     }
 }
