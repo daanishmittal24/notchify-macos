@@ -215,7 +215,7 @@ struct ContentView: View {
                     )
                 
                 mainLayout
-                    .frame(height: vm.notchState == .open ? vm.notchSize.height : nil)
+                    .frame(height: vm.notchState == .open ? vm.notchSize.height : nil, alignment: .top)
                     .animation(animationSpring, value: vm.notchState)
                     .animation(animationSpring, value: vm.notchSize.height)
                     .animation(animationSpring, value: showsCompactMusic)
