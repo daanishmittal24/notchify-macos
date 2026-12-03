@@ -8,6 +8,12 @@ Hover over the notch to open your dashboard. Collapse it to leave room for Buddy
 
 [Download the latest DMG](https://github.com/daanishmittal24/notchify-macos/releases/latest) · [Build from source](#build-from-source)
 
+## Launch video
+
+[![Animated Notchify launch demo showing Buddy, the music player, Pomodoro, voice notes, and Reminders](docs/media/notchify-launch.gif)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.27/notchify-macos-launch.mp4)
+
+[Watch the 25-second launch video with sound (MP4)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.27/notchify-macos-launch.mp4). Music by [Sascha Ende](https://ende.app/en), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
 ## What you can do
 
 | Feature | What it does |
