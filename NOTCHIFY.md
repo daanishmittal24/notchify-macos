@@ -25,10 +25,10 @@ Quit the existing app and replace it with the new notchify-macos build. The bund
 ## Run local checks
 
 ```sh
-swiftc -parse-as-library Tests/FocusChecks.swift boringNotch/FocusCycle.swift -o /tmp/notchify-focus
+swiftc -parse-as-library Tests/FocusChecks.swift Notchify/FocusCycle.swift -o /tmp/notchify-focus
 /tmp/notchify-focus
 python3 Tests/ClaudeHookChecks.py
 swiftc -D NOTCHIFY_PROTOCOL_TESTS -parse-as-library Tests/CodexProtocolChecks.swift \
-  boringNotch/NotchifyAgents.swift -o /tmp/notchify-codex
+  Notchify/NotchifyAgents.swift -o /tmp/notchify-codex
 /tmp/notchify-codex
 ```

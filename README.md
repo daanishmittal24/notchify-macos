@@ -1,6 +1,6 @@
 # notchify-macos
 
-<img src="boringNotch/Assets.xcassets/AppIcon.appiconset/notchify-macos-256@1x.png" width="96" alt="notchify-macos app icon">
+<img src="Notchify/Assets.xcassets/AppIcon.appiconset/notchify-macos-256@1x.png" width="96" alt="notchify-macos app icon">
 
 **Music, focus, and a little face at the top of your Mac.**
 

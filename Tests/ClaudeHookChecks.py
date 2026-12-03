@@ -9,7 +9,7 @@ import tempfile
 import time
 
 
-source = Path(__file__).resolve().parents[1] / "boringNotch/NotchifyAgents.swift"
+source = Path(__file__).resolve().parents[1] / "Notchify/NotchifyAgents.swift"
 script = re.search(r'private static let hookScript = """\n(.*?)\n    """', source.read_text(), re.S)[1]
 script = "\n".join(line[4:] for line in script.splitlines())
 
