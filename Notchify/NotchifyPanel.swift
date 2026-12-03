@@ -10,6 +10,7 @@ struct NotchifyPanel: View {
     @ObservedObject private var coordinator = NotchifyViewCoordinator.shared
     let albumArtNamespace: Namespace.ID
     let showsBuddy: Bool
+    let buddyEnjoysMusic: Bool
     let buddyReminder: BuddyReminder?
     let dismissBuddyReminder: () -> Void
     @EnvironmentObject private var vm: NotchifyViewModel
@@ -55,9 +56,7 @@ struct NotchifyPanel: View {
                 ForEach(tabs, id: \.self) { tab in
                     Button {
                         if vm.panelTab != tab { playHaptic() }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
-                            vm.panelTab = tab
-                        }
+                        vm.panelTab = tab
                     } label: {
                         HStack(spacing: 5) {
                             Label(tab.rawValue, systemImage: tab.icon)
@@ -66,19 +65,30 @@ struct NotchifyPanel: View {
                         .padding(.horizontal, 9).padding(.vertical, 6)
                         .foregroundStyle(vm.panelTab == tab ? .white : .secondary)
                         .background(.white.opacity(vm.panelTab == tab ? 0.12 : 0), in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Capsule())
+                        .contentShape(RoundedRectangle(cornerRadius: 8))
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(vm.panelTab == tab ? .isSelected : [])
                 }
-                Spacer()
-                if coordinator.hudReplacement, coordinator.sneakPeek.show, let symbol = hudSymbol {
-                    let percent = Int((min(1, max(0, coordinator.sneakPeek.value)) * 100).rounded())
-                    Label("\(percent)%", systemImage: symbol)
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(.white.opacity(0.1), in: Capsule())
+                Spacer(minLength: 6)
+                if coordinator.sneakPeek.show, let symbol = hudSymbol {
+                    let level = min(1, max(0, coordinator.sneakPeek.value))
+                    HStack(spacing: 6) {
+                        Image(systemName: symbol)
+                            .font(.caption.weight(.semibold))
+                        Capsule()
+                            .fill(.white.opacity(0.22))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(.white).frame(width: 26 * level)
+                            }
+                            .frame(width: 26, height: 3)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background { Capsule().fill(Color.white.opacity(0.1)) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(hudLevelLabel)
+                    .accessibilityValue(Double(level).formatted(.percent.precision(.fractionLength(0))))
                 }
                 if showBattery {
                     NotchifyBatteryView(
@@ -129,6 +139,7 @@ struct NotchifyPanel: View {
         .onChange(of: tabs, initial: true) { _, available in
             if !available.contains(vm.panelTab) { vm.panelTab = .home }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: vm.panelTab)
         .foregroundStyle(.white)
         .environment(\.colorScheme, .dark)
         .background(NotchifyKeyboardAccess())
@@ -138,10 +149,18 @@ struct NotchifyPanel: View {
 
     private var hudSymbol: String? {
         switch coordinator.sneakPeek.type {
-        case .volume: coordinator.sneakPeek.value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        case .volume: volumeHUDSymbol(coordinator.sneakPeek.value, icon: coordinator.sneakPeek.icon)
         case .brightness: "sun.max"
         case .backlight: "keyboard"
         default: nil
+        }
+    }
+
+    private var hudLevelLabel: String {
+        switch coordinator.sneakPeek.type {
+        case .brightness: "Display brightness"
+        case .backlight: "Keyboard brightness"
+        default: "Volume"
         }
     }
 
@@ -265,7 +284,7 @@ struct NotchifyPanel: View {
                                  detail: notes.notes.first?.createdAt.formatted(date: .abbreviated, time: .shortened) ?? "Voice notes")
                     }
                     if showReminders {
-                        shortcut(.reminders, title: "Apple Reminders", detail: "View unfinished items")
+                        NotchifyRemindersPage { playHaptic(); vm.panelTab = .reminders }
                     }
 
                 }
@@ -342,12 +361,18 @@ struct NotchifyPanel: View {
         .buttonStyle(.plain)
     }
 
+    private var buddyMood: BuddyMood? {
+        if notes.recording { return .listening }
+        if notes.error != nil { return .error }
+        return buddyEnjoysMusic ? .enjoyingMusic : nil
+    }
+
     @ViewBuilder
     private var buddyAndQuoteRow: some View {
         if showsBuddy || (vm.panelTab == .home && showQuotes) {
             HStack(spacing: 10) {
                 if showsBuddy {
-                    NotchifyBuddy(activity: notes.recording ? .listening : notes.error != nil ? .error : nil)
+                    NotchifyBuddy(activity: buddyMood)
                         .scaleEffect(1.55)
                         .frame(width: 54, height: 34)
                         .background(.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
@@ -456,7 +481,55 @@ private struct NotchifyRemindersPage: View {
     @State private var loading = true
     @State private var requestingAccess = false
 
+    var openPage: (() -> Void)? = nil
+
+    @ViewBuilder
+    private var homePreview: some View {
+        if let openPage {
+            Button(action: openPage) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Label("Apple Reminders", systemImage: "checklist")
+                        .font(.caption.weight(.medium)).foregroundStyle(.mint)
+                    if status == .fullAccess, !reminders.isEmpty {
+                        ForEach(reminders.prefix(3)) { reminder in
+                            Label(reminder.title, systemImage: "circle")
+                                .font(.caption).lineLimit(1)
+                        }
+                    } else {
+                        Text(status == .fullAccess
+                             ? (loading ? "Loading reminders…" : "No unfinished reminders")
+                             : "Open Reminders to allow access")
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     var body: some View {
+        Group {
+            if openPage != nil { homePreview } else { fullList }
+        }
+        .task(id: refresh) {
+            status = EKEventStore.authorizationStatus(for: .reminder)
+            guard status == .fullAccess else {
+                reminders = []
+                return
+            }
+            let current = await CalendarManager.shared.unfinishedReminders()
+            guard !Task.isCancelled else { return }
+            reminders = current
+            loading = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in refresh += 1 }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh += 1 }
+    }
+
+    private var fullList: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text("Unfinished reminders").font(.headline)
@@ -506,19 +579,6 @@ private struct NotchifyRemindersPage: View {
                     .foregroundStyle(.secondary)
             }
         }
-        .task(id: refresh) {
-            status = EKEventStore.authorizationStatus(for: .reminder)
-            guard status == .fullAccess else {
-                reminders = []
-                return
-            }
-            let current = await CalendarManager.shared.unfinishedReminders()
-            guard !Task.isCancelled else { return }
-            reminders = current
-            loading = false
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in refresh += 1 }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh += 1 }
     }
 }
 

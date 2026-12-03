@@ -10,9 +10,9 @@ Hover over the notch to open your dashboard. Collapse it to leave room for Buddy
 
 ## Launch video
 
-[![Animated Notchify launch demo showing Buddy, the music player, Pomodoro, voice notes, and Reminders](docs/media/notchify-launch.gif)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.27/notchify-macos-launch.mp4)
+[![Animated Notchify launch demo showing Buddy, the music player, Pomodoro, voice notes, and Reminders](docs/media/notchify-launch.gif)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.28/notchify-macos-launch.mp4)
 
-[Watch the 25-second launch video with sound (MP4)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.27/notchify-macos-launch.mp4). Music by [Sascha Ende](https://ende.app/en), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+[Watch the 25-second launch video with sound (MP4)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.28/notchify-macos-launch.mp4). Music by [Sascha Ende](https://ende.app/en), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## What you can do
 
@@ -20,8 +20,8 @@ Hover over the notch to open your dashboard. Collapse it to leave room for Buddy
 | --- | --- |
 | Music | Control playback and read synced lyrics in the open player. If only plain lyrics are available, you can open those too. |
 | Focus | Start, pause, skip, and reset Pomodoro sessions from Home. A separate countdown can stay visible beside the collapsed notch. |
-| Buddy | See the animated companion and opt into adjustable water, stretch, and eye-rest reminders. |
-| Notes and reminders | Hold Fn or use the on-screen button to record a voice note. Copy captures to Apple Notes if you choose, or see unfinished tasks from Apple Reminders. |
+| Buddy | Keep Buddy beside the notch during playback, with animated headphones and floating music notes. Opt into adjustable wellness reminders. |
+| Notes and reminders | Hold Fn or use the on-screen button to record a voice note. Copy captures to Apple Notes if you choose, or see up to three unfinished Apple Reminders on Home and the full list in the Reminders tab. |
 | Quick actions | See your calendar, pin apps, and drop files into the Shelf to share them with AirDrop. |
 | System HUD | Optionally use the notch for volume and brightness. macOS must grant the running app permission to handle media keys. |
 

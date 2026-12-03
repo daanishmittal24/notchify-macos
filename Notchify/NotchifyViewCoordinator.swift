@@ -25,6 +25,7 @@ struct sneakPeek {
     var type: SneakContentType = .music
     var value: CGFloat = 0
     var icon: String = ""
+    var isPreview: Bool = false
 }
 
 struct SharedSneakPeek: Codable {
@@ -175,13 +176,20 @@ class NotchifyViewCoordinator: ObservableObject {
         icon: String = ""
     ) {
         guard type == .music || Defaults[.hudReplacement] else { return }
-        sneakPeekDuration = duration
-        withAnimation(.smooth) {
-            sneakPeek = .init(show: status, type: type, value: value, icon: icon)
-        }
-
+        presentSneakPeek(.init(show: status, type: type, value: value, icon: icon), duration: duration)
         if type == .mic {
             currentMicStatus = value == 1
+        }
+    }
+
+    func previewHUD() {
+        presentSneakPeek(.init(show: true, type: .volume, value: 0.6, isPreview: true), duration: 3)
+    }
+
+    private func presentSneakPeek(_ peek: sneakPeek, duration: TimeInterval) {
+        sneakPeekDuration = duration
+        withAnimation(.smooth) {
+            sneakPeek = peek
         }
     }
 

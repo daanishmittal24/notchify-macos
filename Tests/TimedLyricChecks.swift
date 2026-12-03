@@ -3,6 +3,13 @@ import Foundation
 @main
 struct TimedLyricChecks {
     static func main() {
+        let metadata = LyricsMetadata(title: "Signal (feat. Lani)", artist: "Mira, Lani")
+        precondition(metadata.title == "Signal")
+        precondition(metadata.artistQueries == ["Mira, Lani", "Mira"])
+        precondition(metadata.matches(title: "Signal", artist: "Mira & Lani"))
+        precondition(metadata.matches(title: "Signal (Official Video)", artist: "Mira"))
+        precondition(!metadata.matches(title: "Signal (Live)", artist: "Mira"))
+        precondition(!metadata.matches(title: "Signal", artist: "Lani"))
         let lyrics = TimedLyric.parse("""
         [ar:Test artist]
         [offset:+100]

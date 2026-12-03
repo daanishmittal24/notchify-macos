@@ -29,6 +29,20 @@ struct BuddyMotionChecks {
         precondition(halfway.mouthCurve > calm.mouthCurve && halfway.mouthCurve < smile.mouthCurve)
         precondition(BuddyPose(.attention).eyeHeight > calm.eyeHeight)
         precondition(BuddyPose(.listening).mouthOpening > 0 && calm.mouthOpening == 0)
+        let music = BuddyPose(.enjoyingMusic)
+        precondition(music.eyeHeight > 0 && music.mouthCurve > calm.mouthCurve && music.mouthOpening == 0)
+        let musicBlink = BuddyEyeMotion(time: 0.14, pointerDepth: 0.5, mood: .enjoyingMusic, reduceMotion: false)
+        let musicOpen = BuddyEyeMotion(time: 0.5, pointerDepth: 0.5, mood: .enjoyingMusic, reduceMotion: false)
+        precondition(musicBlink.openness == 0 && musicOpen.openness == 1)
+        let musicIdle = BuddyMusicMotion(time: 0, reduceMotion: false)
+        let musicNod = BuddyMusicMotion(time: 0.25, reduceMotion: false)
+        precondition(musicNod.verticalOffset != musicIdle.verticalOffset)
+        precondition(abs(musicNod.verticalOffset) <= 1.5 && abs(musicNod.tilt) <= 7)
+        precondition(musicIdle.noteProgress == nil)
+        let floatingNote = BuddyMusicMotion(time: 0.96, reduceMotion: false).noteProgress
+        precondition(floatingNote.map { (0.5..<0.6).contains($0) } == true)
+        let reducedMusic = BuddyMusicMotion(time: 0.25, reduceMotion: true)
+        precondition(reducedMusic.verticalOffset == 0 && reducedMusic.tilt == 0 && reducedMusic.noteProgress == nil)
         print("Buddy motion checks passed")
     }
 }

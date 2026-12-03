@@ -116,6 +116,7 @@ struct NotchifyFocusCountdown: View {
 
 enum BuddyMood: String {
     case calm = "Calm", greeting = "Greeting", listening = "Listening", thinking = "Thinking"
+    case enjoyingMusic = "Enjoying music"
     case attention = "Needs attention", done = "Done", napping = "Napping", error = "Error"
 }
 
@@ -143,6 +144,21 @@ struct BuddyEyeMotion {
     }
 }
 
+struct BuddyMusicMotion {
+    let verticalOffset: Double
+    let tilt: Double
+    let noteProgress: Double?
+
+    init(time: Double, reduceMotion: Bool) {
+        let phase = time * 2 * Double.pi / 1.6
+        verticalOffset = reduceMotion ? 0 : cos(phase * 2) * 1.1
+        tilt = reduceMotion ? 0 : sin(phase) * 6
+        let cycle = time.truncatingRemainder(dividingBy: 1.6)
+        noteProgress = !reduceMotion && cycle > 0.45 && cycle < 1.4
+            ? (cycle - 0.45) / 0.95 : nil
+    }
+}
+
 struct BuddyPose: VectorArithmetic {
     private var values: SIMD8<Double>
 
@@ -160,6 +176,7 @@ struct BuddyPose: VectorArithmetic {
         case .calm:      values = .init(6.2, 0.5, 3.2, 6.4, 0, 0.47, 0, 0)
         case .greeting:  values = .init(0, -5, 5.8, 8.2, 0, 0.82, 0, 0)
         case .listening: values = .init(6.4, 0.5, 0, 3.4, 3.0, 0.48, 0, 0)
+        case .enjoyingMusic: values = .init(4.6, -2.8, 6.8, 8.5, 0, 0.66, 0, 0)
         case .thinking:  values = .init(4.3, 0, 0.5, 4.6, 0, 0.17, 0, 0)
         case .attention: values = .init(7.8, 0.6, 0, 3.8, 3.9, 0.25, 0, 0)
         case .done:      values = .init(0, -5, 6.5, 8.6, 0, 0.85, 1, 0)
@@ -197,15 +214,36 @@ struct BuddyFace: View, Animatable {
                           green: 0.99 - 0.19 * pose.warmth,
                           blue: 0.94 - 0.23 * pose.warmth)
 
+        let enjoysMusic = mood == .enjoyingMusic
+        let musicMotion = BuddyMusicMotion(time: time, reduceMotion: reduceMotion || !enjoysMusic)
+
         Canvas { canvas, size in
             let x = size.width / 2
             let y = size.height / 2
             let eyeY = y - 3.4 + gaze
             let stroke = StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
 
+            if enjoysMusic {
+                let mint = Color(red: 0.46, green: 0.91, blue: 0.76)
+                var headband = Path()
+                let padCenter = 12.4
+                headband.move(to: CGPoint(x: x - padCenter, y: y + 0.5))
+                headband.addCurve(to: CGPoint(x: x, y: y - 10.5),
+                                  control1: CGPoint(x: x - padCenter, y: y - 7.2),
+                                  control2: CGPoint(x: x - 7.5, y: y - 10.5))
+                headband.addCurve(to: CGPoint(x: x + padCenter, y: y + 0.5),
+                                  control1: CGPoint(x: x + 7.5, y: y - 10.5),
+                                  control2: CGPoint(x: x + padCenter, y: y - 7.2))
+                canvas.stroke(headband, with: .color(mint), style: stroke)
+                for side in [-1.0, 1.0] {
+                    let pad = CGRect(x: x + side * padCenter - 1.6, y: y - 1.6, width: 3.2, height: 6.8)
+                    canvas.fill(Path(roundedRect: pad, cornerRadius: 1.6), with: .color(mint))
+                }
+            }
+
             for side in [-1.0, 1.0] {
                 let eyeX = x + side * 5.4
-                let eyeWidth = 4.5
+                let eyeWidth = enjoysMusic ? 3.6 : 4.5
                 let lidBlend = min(1, max(0, eyeHeight / 2.4))
                 let height = max(1.3, eyeHeight)
                 let eye = CGRect(x: eyeX - eyeWidth / 2, y: eyeY - height / 2,
@@ -253,8 +291,18 @@ struct BuddyFace: View, Animatable {
                                   width: pose.mouthWidth, height: height)
                 canvas.stroke(Path(ellipseIn: ring), with: .color(color.opacity(openingBlend)), style: stroke)
             }
+
+            if let progress = musicMotion.noteProgress {
+                let note = Text("♪")
+                    .font(.system(size: 7, weight: .semibold))
+                    .foregroundStyle(Color.mint.opacity(sin(.pi * progress)))
+                canvas.draw(note, at: CGPoint(x: x + 6.5 + 8.7 * progress,
+                                               y: mouthY + 5.8 - 4.4 * progress))
+            }
         }
-        .frame(width: 31, height: 24)
+        .frame(width: enjoysMusic ? 36 : 31, height: 24)
+        .rotationEffect(.degrees(musicMotion.tilt))
+        .offset(y: musicMotion.verticalOffset)
         .accessibilityLabel("Buddy: \(mood.rawValue)")
     }
 }
@@ -325,7 +373,12 @@ struct BuddyReminderMessage: View {
 struct NotchifyFocusStrip<Center: View>: View {
     @ObservedObject private var timer = NotchifyFocus.shared
     @ObservedObject private var notes = NotchifyNotes.shared
+
     var showBuddy: Bool
+    var enjoysMusic = false
+    var height: CGFloat = 24
+    var slotWidth: CGFloat = 32
+    var balancesBuddy = true
     @ViewBuilder var center: () -> Center
 
     private var mood: BuddyMood? {
@@ -333,17 +386,19 @@ struct NotchifyFocusStrip<Center: View>: View {
         if notes.error != nil { return .error }
         let focusRecentlyCompleted = timer.completion != nil
             && timer.cycle.history.last.map { timer.now.timeIntervalSince($0.endedAt) < 12 } == true
-        return focusRecentlyCompleted ? .done : nil
+        return focusRecentlyCompleted ? .done : enjoysMusic ? .enjoyingMusic : nil
     }
 
     var body: some View {
         HStack(spacing: 0) {
             if showBuddy {
-                NotchifyBuddy(activity: mood).frame(width: 32, alignment: .trailing)
+                NotchifyBuddy(activity: mood)
+                    .scaleEffect(min(1, max(0, height / 24)))
+                    .frame(width: slotWidth, height: height, alignment: balancesBuddy ? .center : .leading)
             }
             center()
-            if showBuddy {
-                Color.clear.frame(width: 32)
+            if showBuddy && balancesBuddy {
+                Color.clear.frame(width: slotWidth)
             }
         }
         .foregroundStyle(.white)

@@ -46,6 +46,8 @@ struct ContentView: View {
     @Default(.useMusicVisualizer) var useMusicVisualizer
 
     @Default(.showNotHumanFace) var showNotHumanFace
+    @Default(.showBuddyDuringPlayback) private var showBuddyDuringPlayback
+    private let compactMusicBuddyWidth: CGFloat = 38
     @AppStorage("notchify.showMusic") private var showMusic = true
     @AppStorage("notchify.showFocus") private var showFocus = true
     @AppStorage("notchify.showFocusCountdown") private var showFocusCountdown = true
@@ -90,6 +92,16 @@ struct ContentView: View {
             && (musicManager.isPlaying || !musicManager.isPlayerIdle)
             && coordinator.musicLiveActivityEnabled
     }
+
+    private var showsMusicBuddy: Bool { showNotHumanFace && showBuddyDuringPlayback }
+    private var showsInlineSystemHUD: Bool {
+        vm.notchState == .closed && coordinator.sneakPeek.show && Defaults[.inlineHUD]
+            && coordinator.sneakPeek.type != .music && coordinator.sneakPeek.type != .battery
+    }
+    private var musicBuddyLeadingWidth: CGFloat {
+        showsCompactMusic && showsMusicBuddy && !showsInlineSystemHUD ? compactMusicBuddyWidth : 0
+    }
+    private var buddyEnjoysMusic: Bool { showMusic && musicManager.isPlaying }
 
     private var showsIdleBuddy: Bool {
         showNotHumanFace && vm.notchState == .closed && !vm.hideOnClosed
@@ -177,8 +189,9 @@ struct ContentView: View {
             chinWidth = 640
         } else if showsCompactMusic {
             chinWidth += 2 * max(0, vm.effectiveClosedNotchHeight - 12) + 20
+            chinWidth += musicBuddyLeadingWidth
         } else if vm.notchState == .closed && !vm.hideOnClosed {
-            chinWidth += showNotHumanFace ? 76 : 0
+            chinWidth += showNotHumanFace ? 64 : 0
         }
 
         return chinWidth
@@ -204,14 +217,9 @@ struct ContentView: View {
                         : cornerRadiusInsets.closed.bottom
                     )
                     .padding([.horizontal, .bottom], vm.notchState == .open ? 12 : 0)
+                    .frame(height: vm.notchState == .open ? vm.notchSize.height : nil, alignment: .top)
                     .background(.black)
                     .clipShape(currentNotchShape)
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(.black)
-                            .frame(height: 1)
-                            .padding(.horizontal, topCornerRadius)
-                    }
                     .shadow(
                         color: ((vm.notchState == .open || isHovering) && Defaults[.enableShadow])
                             ? .black.opacity(0.7) : .clear, radius: Defaults[.cornerRadiusScaling] ? 6 : 4
@@ -222,13 +230,16 @@ struct ContentView: View {
                     )
                 
                 mainLayout
-                    .frame(height: vm.notchState == .open ? vm.notchSize.height : nil, alignment: .top)
+                    .anchorPreference(key: NotchShellBounds.self, value: .bounds) { $0 }
+                    .contentShape(Rectangle())
+                    // The wrapper grows on the left. Keep the artwork and trailing visualizer anchored.
+                    .offset(x: -musicBuddyLeadingWidth / 2)
                     .animation(animationSpring, value: vm.notchState)
                     .animation(animationSpring, value: vm.notchSize.height)
                     .animation(animationSpring, value: showsCompactMusic)
+                    .animation(animationSpring, value: showsMusicBuddy)
+                    .animation(animationSpring, value: showNotHumanFace)
                     .animation(reduceMotion ? nil : .smooth, value: gestureProgress)
-                    .anchorPreference(key: NotchShellBounds.self, value: .bounds) { $0 }
-                    .contentShape(Rectangle())
                     .onHover { hovering in
                         handleHover(hovering)
                     }
@@ -312,6 +323,7 @@ struct ContentView: View {
                     Rectangle()
                         .fill(Color.black.opacity(0.01))
                         .frame(width: computedChinWidth, height: vm.chinHeight)
+                        .offset(x: -musicBuddyLeadingWidth / 2)
                 }
             }
         }
@@ -416,15 +428,21 @@ struct ContentView: View {
                             .frame(width: 76, alignment: .trailing)
                         }
                         .frame(height: vm.effectiveClosedNotchHeight, alignment: .center)
-                      } else if coordinator.sneakPeek.show && Defaults[.inlineHUD] && (coordinator.sneakPeek.type != .music) && (coordinator.sneakPeek.type != .battery) && vm.notchState == .closed {
+                      } else if showsInlineSystemHUD {
                           InlineHUD(type: $coordinator.sneakPeek.type, value: $coordinator.sneakPeek.value, icon: $coordinator.sneakPeek.icon, hoverAnimation: $isHovering, gestureProgress: $gestureProgress)
+                              .allowsHitTesting(!coordinator.sneakPeek.isPreview)
                               .transition(.opacity)
                       } else if showsCompactMusic {
-                          MusicLiveActivity()
+                          NotchifyFocusStrip(showBuddy: showsMusicBuddy, enjoysMusic: buddyEnjoysMusic,
+                                               height: vm.effectiveClosedNotchHeight,
+                                               slotWidth: compactMusicBuddyWidth, balancesBuddy: false) {
+                              MusicLiveActivity()
+                          }
                           .frame(height: vm.effectiveClosedNotchHeight)
                           .transition(reduceMotion ? .identity : .opacity)
                       } else if vm.notchState == .closed && !vm.hideOnClosed && vm.effectiveClosedNotchHeight > 0 {
-                          NotchifyFocusStrip(showBuddy: showNotHumanFace) {
+                          NotchifyFocusStrip(showBuddy: showNotHumanFace, enjoysMusic: showsMusicBuddy && buddyEnjoysMusic,
+                                               height: vm.effectiveClosedNotchHeight) {
                               Color.clear.frame(width: vm.closedNotchSize.width)
                           }
                           .frame(height: vm.effectiveClosedNotchHeight)
@@ -442,6 +460,7 @@ struct ContentView: View {
                                   value: $coordinator.sneakPeek.value,
                                   icon: $coordinator.sneakPeek.icon,
                                   sendEventBack: { newVal in
+                                      guard !coordinator.sneakPeek.isPreview else { return }
                                       switch coordinator.sneakPeek.type {
                                       case .volume:
                                           VolumeManager.shared.setAbsolute(Float32(newVal))
@@ -452,6 +471,7 @@ struct ContentView: View {
                                       }
                                   }
                               )
+                              .allowsHitTesting(!coordinator.sneakPeek.isPreview)
                               .padding(.bottom, 10)
                               .padding(.leading, 4)
                               .padding(.trailing, 8)
@@ -484,11 +504,12 @@ struct ContentView: View {
                 NotchifyPanel(
                     albumArtNamespace: albumArtNamespace,
                     showsBuddy: showNotHumanFace,
+                    buddyEnjoysMusic: buddyEnjoysMusic,
                     buddyReminder: runsBuddyReminders ? buddyReminder : nil,
                     dismissBuddyReminder: { buddyReminder = nil }
                 )
                 .transition(reduceMotion ? .identity : .asymmetric(
-                    insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.11)),
+                    insertion: .opacity.animation(.easeOut(duration: 0.23).delay(0.05)),
                     removal: .opacity.animation(.easeOut(duration: 0.12))
                 ))
                 .zIndex(1)

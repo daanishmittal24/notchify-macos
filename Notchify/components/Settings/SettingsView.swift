@@ -10,7 +10,7 @@ import AVFoundation
 import Defaults
 import EventKit
 import KeyboardShortcuts
-import LaunchAtLogin
+import ServiceManagement
 import Sparkle
 import SwiftUI
 import SwiftUIIntrospect
@@ -134,6 +134,7 @@ struct SettingsView: View {
 }
 
 struct NotchifyFeatureSettings: View {
+    @Default(.showNotHumanFace) private var showBuddy
     @AppStorage("notchify.showMusic") private var music = true
     @AppStorage("notchify.showAppShortcuts") private var appShortcuts = true
     @AppStorage("notchify.showFocus") private var focus = true
@@ -156,7 +157,9 @@ struct NotchifyFeatureSettings: View {
                 Defaults.Toggle(key: .enableLyrics) { Text("Live lyrics") }
                     .disabled(!music)
                 Defaults.Toggle(key: .showCalendar) { Text("Calendar") }
-                Defaults.Toggle(key: .showNotHumanFace) { Text("Show Buddy") }
+                Toggle("Show Buddy", isOn: $showBuddy)
+                Defaults.Toggle(key: .showBuddyDuringPlayback) { Text("Keep Buddy visible during playback") }
+                    .disabled(!showBuddy)
             }
             Section("Buddy reminders") {
                 Toggle("Wellness reminders", isOn: $buddyReminders)
@@ -227,7 +230,7 @@ struct GeneralSettings: View {
                     Text("Show menu bar icon")
                 }
                 .tint(.effectiveAccent)
-                LaunchAtLogin.Toggle("Launch at login")
+                LoginItemSettings()
                 Defaults.Toggle(key: .showOnAllDisplays) {
                     Text("Show on all displays")
                 }
@@ -416,6 +419,67 @@ struct GeneralSettings: View {
     }
 }
 
+private struct LoginItemSettings: View {
+    @State private var status = SMAppService.mainApp.status
+    @State private var registrationError: String?
+    private let approvalRefresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var isRegistered: Bool {
+        status == .enabled || status == .requiresApproval
+    }
+
+    var body: some View {
+        Toggle("Launch at login", isOn: Binding(get: { isRegistered }, set: setRegistration))
+            .tint(.effectiveAccent)
+            .onAppear(perform: refreshStatus)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshStatus()
+            }
+            .onReceive(approvalRefresh) { _ in
+                if status == .requiresApproval { refreshStatus() }
+            }
+
+        if status == .requiresApproval || status == .notFound || registrationError != nil {
+            VStack(alignment: .leading, spacing: 7) {
+                if status == .requiresApproval {
+                    Text("Approval needed. Enable Notchify in macOS Login Items & Extensions.")
+                } else if status == .notFound {
+                    Text("macOS can’t locate this Notchify copy. Move the app to Applications and open it from there.")
+                }
+                if let registrationError {
+                    Text(registrationError)
+                }
+                Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func refreshStatus() {
+        status = SMAppService.mainApp.status
+    }
+
+    private func setRegistration(_ shouldLaunch: Bool) {
+        let service = SMAppService.mainApp
+        registrationError = nil
+        defer { refreshStatus() }
+
+        do {
+            if shouldLaunch {
+                guard service.status != .enabled && service.status != .requiresApproval else { return }
+                try service.register()
+            } else if service.status == .enabled || service.status == .requiresApproval {
+                try service.unregister()
+            }
+        } catch {
+            if !shouldLaunch || service.status != .requiresApproval {
+                registrationError = error.localizedDescription
+            }
+        }
+    }
+}
+
 struct Charge: View {
     var body: some View {
         Form {
@@ -531,13 +595,15 @@ struct Charge: View {
 //}
 
 struct HUD: View {
-    @EnvironmentObject var vm: NotchifyViewModel
     @Default(.inlineHUD) var inlineHUD
     @Default(.enableGradient) var enableGradient
     @Default(.optionKeyAction) var optionKeyAction
     @ObservedObject var coordinator = NotchifyViewCoordinator.shared
     @State private var accessibilityAuthorized = false
     @State private var listenerActive = false
+    @State private var keyTest: MediaKeyInterceptor.KeyTest?
+    @State private var displayCheck: String?
+    @State private var checkingDisplay = false
     private let permissionRefresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     var body: some View {
         Form {
@@ -589,6 +655,40 @@ struct HUD: View {
             } header: {
                 Text("General")
             }
+            Section("Troubleshoot HUD") {
+                HStack {
+                    Button(keyTest == nil ? "Start key test" : "Reset key test") {
+                        MediaKeyInterceptor.shared.startKeyTest()
+                        refreshAccess()
+                    }
+                    .disabled(!listenerActive)
+                    Button("Preview notch HUD") {
+                        coordinator.previewHUD()
+                    }
+                    .help("Preview the HUD without changing system volume")
+                    Button("Check brightness access") {
+                        checkingDisplay = true
+                        Task { @MainActor in
+                            let brightness = await XPCHelperClient.shared.currentScreenBrightness()
+                            displayCheck = brightness.map { "Brightness readable · \(Int(($0 * 100).rounded()))%" }
+                                ?? "Brightness unavailable through the display helper. Test on the built-in display."
+                            checkingDisplay = false
+                        }
+                    }
+                    .disabled(checkingDisplay)
+                }
+                if let keyTest {
+                    LabeledContent("Volume presses", value: String(keyTest.volumePresses))
+                    LabeledContent("Brightness presses", value: String(keyTest.brightnessPresses))
+                    Text("Press the physical volume and brightness keys. If nothing registers, try Fn/Globe with the top-row keys and close any other media-key utilities.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let displayCheck {
+                    Text(displayCheck)
+                        .foregroundStyle(.secondary)
+                }
+            }
             Section {
                 Picker("HUD style", selection: $inlineHUD) {
                     Text("Default")
@@ -625,6 +725,10 @@ struct HUD: View {
         .accentColor(.effectiveAccent)
         .navigationTitle("HUDs")
         .onAppear { refreshAccess() }
+        .onDisappear {
+            MediaKeyInterceptor.shared.stopKeyTest()
+            keyTest = nil
+        }
         .onReceive(permissionRefresh) { _ in refreshAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAccess()
@@ -635,6 +739,7 @@ struct HUD: View {
         coordinator.refreshHUDListener()
         accessibilityAuthorized = MediaKeyInterceptor.shared.isAccessibilityAuthorized()
         listenerActive = MediaKeyInterceptor.shared.isListening
+        keyTest = MediaKeyInterceptor.shared.keyTest
     }
 }
 
@@ -1427,7 +1532,7 @@ struct Appearance: View {
                         .tag(MirrorShapeEnum.rectangle)
                 }
                 Defaults.Toggle(key: .showNotHumanFace) {
-                    Text("Show Buddy when music is idle")
+                    Text("Show Buddy")
                 }
             } header: {
                 HStack {

@@ -18,6 +18,17 @@ final class MediaKeyInterceptor {
 
     private enum NXKeyType: Int { case soundUp = 0, soundDown = 1, brightnessUp = 2, brightnessDown = 3, mute = 7 }
 
+    struct KeyTest: Equatable {
+        var volumePresses = 0
+        var brightnessPresses = 0
+    }
+
+    // The event tap and the Settings view both read this on the main run loop.
+    private(set) var keyTest: KeyTest?
+
+    func startKeyTest() { keyTest = KeyTest() }
+    func stopKeyTest() { keyTest = nil }
+
     private var eventTap: CFMachPort? = nil
     private var runLoopSource: CFRunLoopSource? = nil
     private let volumeStep: Float = 1.0 / 16.0
@@ -75,6 +86,8 @@ final class MediaKeyInterceptor {
     }
 
     func requestAccessibilityAuthorization() {
+        // Use the upstream helper to request access. The app itself owns the event tap.
+        XPCHelperClient.shared.requestAccessibilityAuthorization()
         let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(prompt)
     }
@@ -92,14 +105,19 @@ final class MediaKeyInterceptor {
         let isKeyDown = (stateByte == 0xA)
 
         guard isKeyDown else { return Unmanaged.passRetained(cgEvent) }
-        guard let nx = NXKeyType(rawValue: keyCode) else {
-                return Unmanaged.passRetained(cgEvent)
-            }
+        guard let nx = NXKeyType(rawValue: keyCode) else { return Unmanaged.passRetained(cgEvent) }
         // Inspect modifier flags to support option/shift/command behaviors
         let flags = nsEvent.modifierFlags
         let optionDown = flags.contains(.option)
         let shiftDown = flags.contains(.shift)
         let commandDown = flags.contains(.command)
+
+        if !optionDown && !commandDown {
+            switch nx {
+            case .soundUp, .soundDown, .mute: keyTest?.volumePresses += 1
+            case .brightnessUp, .brightnessDown: keyTest?.brightnessPresses += 1
+            }
+        }
 
         // Read configured action for Option alone presses
         let optionAction = Defaults[.optionKeyAction]

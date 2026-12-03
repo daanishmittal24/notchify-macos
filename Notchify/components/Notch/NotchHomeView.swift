@@ -210,7 +210,12 @@ struct MusicControlsView: View {
             Button("Couldn’t load lyrics · Retry") { musicManager.retryLyricsLookup() }
                 .foregroundStyle(.secondary)
         } else if !musicManager.songTitle.isEmpty {
-            Text("Lyrics unavailable for this track").foregroundStyle(.secondary)
+            if musicManager.bundleIdentifier == "com.spotify.client" {
+                Button("No LRCLIB match · Open Spotify", action: musicManager.openMusicApp)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Lyrics unavailable for this track").foregroundStyle(.secondary)
+            }
         }
     }
 

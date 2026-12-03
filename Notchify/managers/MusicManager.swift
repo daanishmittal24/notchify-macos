@@ -85,6 +85,46 @@ struct TimedLyric: Equatable, Sendable {
 
 }
 
+struct LyricsMetadata {
+    let title: String
+    let artist: String
+
+    init(title: String, artist: String) {
+        self.title = Self.cleanTitle(title)
+        self.artist = artist.replacingOccurrences(of: #"\s+-\s+Topic$"#, with: "", options: .regularExpression)
+    }
+
+    var artistQueries: [String] {
+        let primary = Self.primaryArtist(artist)
+        return primary == artist ? [artist] : [artist, primary]
+    }
+
+    func matches(title candidateTitle: String, artist candidateArtist: String) -> Bool {
+        guard Self.key(Self.cleanTitle(candidateTitle)) == Self.key(title) else { return false }
+        return artist.isEmpty || Self.key(Self.primaryArtist(candidateArtist)) == Self.key(Self.primaryArtist(artist))
+            || Self.key(candidateArtist) == Self.key(artist)
+    }
+
+    private static func cleanTitle(_ title: String) -> String {
+        title.replacingOccurrences(
+            of: #"(?:\s*[(\[](?:feat\.?\s+[^)\]]+|ft\.?\s+[^)\]]+|(?:official\s+)?(?:music\s+)?(?:video|audio|lyric video|lyrics))[)\]])+\s*$"#,
+            with: "", options: [.regularExpression, .caseInsensitive]
+        ).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func primaryArtist(_ artist: String) -> String {
+        guard let delimiter = artist.range(of: #",\s+|;\s*|\s+(?:&|feat\.?|ft\.?)\s+"#,
+                                           options: [.regularExpression, .caseInsensitive]) else { return artist }
+        return String(artist[..<delimiter.lowerBound])
+    }
+
+    static func key(_ value: String) -> String {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
 class MusicManager: ObservableObject {
     // MARK: - Properties
     static let shared = MusicManager()
@@ -519,34 +559,31 @@ class MusicManager: ObservableObject {
     }
 
     private static func lookupLyrics(for track: LyricsTrack) async throws -> (plain: String, lines: [TimedLyric])? {
-        let title = track.title.replacingOccurrences(
-            of: #"\s*[\(\[](?:official\s+)?(?:music\s+)?(?:video|audio|lyric video|lyrics)[\)\]]\s*$"#,
-            with: "", options: [.regularExpression, .caseInsensitive]
-        )
-        let artist = track.artist.replacingOccurrences(of: #"\s+-\s+Topic$"#, with: "", options: .regularExpression)
-        var components = URLComponents(string: "https://lrclib.net/api/search")
-        var query = [URLQueryItem(name: "track_name", value: title)]
-        if !artist.isEmpty { query.append(URLQueryItem(name: "artist_name", value: artist)) }
-        components?.queryItems = query
-        guard let url = components?.url else { return nil }
+        let metadata = LyricsMetadata(title: track.title, artist: track.artist)
+        var matching: [LyricsSearchResult] = []
+        for (index, artist) in metadata.artistQueries.enumerated() {
+            if index > 0 { try await Task.sleep(for: .milliseconds(300)) }
+            var components = URLComponents(string: "https://lrclib.net/api/search")
+            components?.queryItems = [URLQueryItem(name: "track_name", value: metadata.title)]
+                + (artist.isEmpty ? [] : [URLQueryItem(name: "artist_name", value: artist)])
+            guard let url = components?.url else { return nil }
 
-        var request = URLRequest(url: url, timeoutInterval: 12)
-        request.setValue("notchify-macos/2.8", forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        let candidates = try JSONDecoder().decode([LyricsSearchResult].self, from: data)
-
-        let titleKey = normalizedLyricsMetadata(title)
-        let artistKey = normalizedLyricsMetadata(artist)
-        let matching = candidates.filter {
-            normalizedLyricsMetadata($0.trackName) == titleKey
-                && (artistKey.isEmpty || normalizedLyricsMetadata($0.artistName) == artistKey)
+            var request = URLRequest(url: url, timeoutInterval: 12)
+            request.setValue("notchify-macos/2.8", forHTTPHeaderField: "User-Agent")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            let candidates = try JSONDecoder().decode([LyricsSearchResult].self, from: data)
+            matching += candidates.filter { metadata.matches(title: $0.trackName, artist: $0.artistName) }
+            if matching.contains(where: {
+                (track.duration == 0 || abs($0.duration - track.duration) <= 4)
+                    && !($0.syncedLyrics ?? "").isEmpty
+            }) { break }
         }
-        let albumKey = normalizedLyricsMetadata(track.album)
+        let albumKey = LyricsMetadata.key(track.album)
         let closeDuration = matching.filter { track.duration == 0 || abs($0.duration - track.duration) <= 4 }
         let ranked = closeDuration.sorted {
-            let lhsAlbum = !albumKey.isEmpty && normalizedLyricsMetadata($0.albumName ?? "") == albumKey
-            let rhsAlbum = !albumKey.isEmpty && normalizedLyricsMetadata($1.albumName ?? "") == albumKey
+            let lhsAlbum = !albumKey.isEmpty && LyricsMetadata.key($0.albumName ?? "") == albumKey
+            let rhsAlbum = !albumKey.isEmpty && LyricsMetadata.key($1.albumName ?? "") == albumKey
             if lhsAlbum != rhsAlbum { return lhsAlbum }
             return abs($0.duration - track.duration) < abs($1.duration - track.duration)
         }
@@ -556,12 +593,6 @@ class MusicManager: ObservableObject {
         }
         guard let plain = (ranked.isEmpty ? matching : ranked).compactMap(\.plainLyrics).first(where: { !$0.isEmpty }) else { return nil }
         return (plain, [])
-    }
-
-    private static func normalizedLyricsMetadata(_ value: String) -> String {
-        value.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
-            .components(separatedBy: CharacterSet.alphanumerics.inverted)
-            .filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     func timedLyric(at elapsed: TimeInterval) -> TimedLyric? {
