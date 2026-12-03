@@ -299,6 +299,29 @@ enum BuddyReminder: String, CaseIterable {
     }
 }
 
+struct BuddyReminderMessage: View {
+    let reminder: BuddyReminder
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Label(reminder.rawValue, systemImage: reminder.icon)
+                .font(.system(size: 11, weight: .medium))
+                .lineLimit(1)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 20, height: 23)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Buddy reminder")
+            .help("Dismiss reminder")
+        }
+        .foregroundStyle(.white)
+    }
+}
+
 struct NotchifyFocusStrip<Center: View>: View {
     @ObservedObject private var timer = NotchifyFocus.shared
     @ObservedObject private var notes = NotchifyNotes.shared

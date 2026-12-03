@@ -142,6 +142,8 @@ class MusicManager: ObservableObject {
         let syncedLyrics: String?
     }
 
+    @Published private(set) var lyricsLookupFailed = false
+
     private var latestLyricsTrack: LyricsTrack?
     private var lyricsTrack: LyricsTrack?
     private var lyricsTask: Task<Void, Never>?
@@ -450,6 +452,7 @@ class MusicManager: ObservableObject {
         lyricsTask = nil
         syncedLyrics = []
         currentLyrics = ""
+        lyricsLookupFailed = false
         isFetchingLyrics = enabledTrack != nil
         guard let enabledTrack else { return }
 
@@ -458,7 +461,20 @@ class MusicManager: ObservableObject {
             guard !Task.isCancelled else { return }
             let nativeTimed = TimedLyric.parse(native)
             let hasNativeTiming = nativeTimed.contains { !$0.text.isEmpty }
-            let match = hasNativeTiming ? nil : await Self.lookupLyrics(for: enabledTrack)
+            var match: (plain: String, lines: [TimedLyric])?
+            if !hasNativeTiming {
+                do {
+                    do {
+                        match = try await Self.lookupLyrics(for: enabledTrack)
+                    } catch {
+                        try await Task.sleep(for: .seconds(1))
+                        match = try await Self.lookupLyrics(for: enabledTrack)
+                    }
+                } catch {
+                    guard !Task.isCancelled, let self, self.lyricsTrack == enabledTrack else { return }
+                    self.lyricsLookupFailed = true
+                }
+            }
             guard !Task.isCancelled, let self, self.lyricsTrack == enabledTrack else { return }
             if let match, !match.lines.isEmpty {
                 self.syncedLyrics = match.lines
@@ -473,6 +489,13 @@ class MusicManager: ObservableObject {
             }
             self.isFetchingLyrics = false
         }
+    }
+
+    @MainActor
+    func retryLyricsLookup() {
+        guard lyricsLookupFailed else { return }
+        lyricsTrack = nil
+        fetchLyricsIfAvailable(for: latestLyricsTrack)
     }
 
     @MainActor
@@ -495,7 +518,7 @@ class MusicManager: ObservableObject {
         return result.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    private static func lookupLyrics(for track: LyricsTrack) async -> (plain: String, lines: [TimedLyric])? {
+    private static func lookupLyrics(for track: LyricsTrack) async throws -> (plain: String, lines: [TimedLyric])? {
         let title = track.title.replacingOccurrences(
             of: #"\s*[\(\[](?:official\s+)?(?:music\s+)?(?:video|audio|lyric video|lyrics)[\)\]]\s*$"#,
             with: "", options: [.regularExpression, .caseInsensitive]
@@ -509,9 +532,9 @@ class MusicManager: ObservableObject {
 
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("notchify-macos/2.8", forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let candidates = try? JSONDecoder().decode([LyricsSearchResult].self, from: data) else { return nil }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        let candidates = try JSONDecoder().decode([LyricsSearchResult].self, from: data)
 
         let titleKey = normalizedLyricsMetadata(title)
         let artistKey = normalizedLyricsMetadata(artist)

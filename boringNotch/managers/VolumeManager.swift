@@ -20,6 +20,11 @@ final class VolumeManager: NSObject, ObservableObject {
     let visibleDuration: TimeInterval = 1.2
 
     private var didInitialFetch = false
+    private var observedOutput = AudioObjectID(kAudioObjectUnknown)
+    private var outputProperties: [AudioObjectPropertyAddress] = []
+    private lazy var outputListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+        self?.fetchCurrentVolume()
+    }
     private let step: Float32 = 1.0 / 16.0
     // Fallback software if hardware mute is not supported
     private var previousVolumeBeforeMute: Float32 = 0.2
@@ -131,92 +136,66 @@ final class VolumeManager: NSObject, ObservableObject {
                 volumes.append(v)
             }
         }
-        if !volumes.isEmpty {
-            let avg = max(0, min(1, volumes.reduce(0, +) / Float32(volumes.count)))
-            DispatchQueue.main.async {
-                if self.rawVolume != avg {  
-                    if self.didInitialFetch {
-                        self.lastChangeAt = Date()
-                    }
-                }
-                self.rawVolume = avg
-                self.didInitialFetch = true
-
-            }
-        }
-
-        var muteAddr = AudioObjectPropertyAddress(
+        let volume = volumes.isEmpty ? nil : max(0, min(1, volumes.reduce(0, +) / Float32(volumes.count)))
+        var muteAddress = AudioObjectPropertyAddress(
             mSelector: kAudioDevicePropertyMute,
             mScope: kAudioDevicePropertyScopeOutput,
             mElement: kAudioObjectPropertyElementMain
         )
-        if AudioObjectHasProperty(deviceID, &muteAddr) {
-            var sizeNeeded: UInt32 = 0
-            if AudioObjectGetPropertyDataSize(deviceID, &muteAddr, 0, nil, &sizeNeeded) == noErr,
-                sizeNeeded == UInt32(MemoryLayout<UInt32>.size)
-            {
-                var muted: UInt32 = 0
-                var mSize = sizeNeeded
-                if AudioObjectGetPropertyData(deviceID, &muteAddr, 0, nil, &mSize, &muted) == noErr
-                {
-                    let newMuted = muted != 0
-                    DispatchQueue.main.async {
-                        if self.isMuted != newMuted { self.lastChangeAt = Date() }
-                        self.isMuted = newMuted
-                    }
-                }
+        var muteValue: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        let hasMute = AudioObjectHasProperty(deviceID, &muteAddress)
+            && AudioObjectGetPropertyData(deviceID, &muteAddress, 0, nil, &size, &muteValue) == noErr
+        let muted = hasMute ? muteValue != 0 : nil
+
+        DispatchQueue.main.async {
+            guard deviceID == self.systemOutputDeviceID(), volume != nil || muted != nil else { return }
+            let changed = volume.map { abs($0 - self.rawVolume) > 0.001 } == true
+                || muted.map { $0 != self.isMuted } == true
+            if let volume { self.rawVolume = volume }
+            if let muted { self.isMuted = muted }
+            if changed && self.didInitialFetch {
+                self.lastChangeAt = Date()
             }
+            self.didInitialFetch = true
         }
     }
 
     private func setupAudioListener() {
-        let deviceID = systemOutputDeviceID()
-        guard deviceID != kAudioObjectUnknown else { return }
-
-        var defaultDevAddr = AudioObjectPropertyAddress(
+        var defaultAddress = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
         AudioObjectAddPropertyListenerBlock(
-            AudioObjectID(kAudioObjectSystemObject), &defaultDevAddr, nil
-        ) { _, _ in
-            self.fetchCurrentVolume()
+            AudioObjectID(kAudioObjectSystemObject), &defaultAddress, .main
+        ) { [weak self] _, _ in
+            self?.observeCurrentOutput()
+            self?.fetchCurrentVolume()
         }
+        observeCurrentOutput()
+    }
 
-        var masterAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyVolumeScalar,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &masterAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &masterAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
-            }
-        } else {
-            for ch in [UInt32(1), UInt32(2)] {
-                var chAddr = AudioObjectPropertyAddress(
-                    mSelector: kAudioDevicePropertyVolumeScalar,
-                    mScope: kAudioDevicePropertyScopeOutput,
-                    mElement: ch
-                )
-                if AudioObjectHasProperty(deviceID, &chAddr) {
-                    AudioObjectAddPropertyListenerBlock(deviceID, &chAddr, nil) { _, _ in
-                        self.fetchCurrentVolume()
-                    }
-                }
-            }
+    private func observeCurrentOutput() {
+        let device = systemOutputDeviceID()
+        guard device != observedOutput else { return }
+        for var address in outputProperties {
+            AudioObjectRemovePropertyListenerBlock(observedOutput, &address, .main, outputListener)
         }
+        outputProperties.removeAll()
+        observedOutput = device
+        didInitialFetch = false
+        guard device != kAudioObjectUnknown else { return }
 
-        // Mute
-        var muteAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioDevicePropertyMute,
-            mScope: kAudioDevicePropertyScopeOutput,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectHasProperty(deviceID, &muteAddr) {
-            AudioObjectAddPropertyListenerBlock(deviceID, &muteAddr, nil) { _, _ in
-                self.fetchCurrentVolume()
+        var candidates = [kAudioObjectPropertyElementMain, 1, 2, 3, 4].map {
+            AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                       mScope: kAudioDevicePropertyScopeOutput, mElement: $0)
+        }
+        candidates.append(AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyMute,
+            mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain))
+        for var address in candidates where AudioObjectHasProperty(device, &address) {
+            if AudioObjectAddPropertyListenerBlock(device, &address, .main, outputListener) == noErr {
+                outputProperties.append(address)
             }
         }
     }

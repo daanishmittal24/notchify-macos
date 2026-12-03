@@ -53,7 +53,6 @@ class BoringViewCoordinator: ObservableObject {
     @Published var currentView: NotchViews = .home
     private var sneakPeekDispatch: DispatchWorkItem?
     private var expandingViewDispatch: DispatchWorkItem?
-    private var hudEnableTask: Task<Void, Never>?
 
     @AppStorage("firstLaunch") var firstLaunch: Bool = true
     @AppStorage("showWhatsNew") var showWhatsNew: Bool = true
@@ -97,7 +96,7 @@ class BoringViewCoordinator: ObservableObject {
     @Published var selectedScreenUUID: String = NSScreen.main?.displayUUID ?? ""
 
     @Published var optionKeyPressed: Bool = true
-    @Published private(set) var hudStatus: MediaKeyInterceptor.Status = .off
+    private var accessibilityObserver: Any?
     private var hudReplacementCancellable: AnyCancellable?
 
     private init() {
@@ -121,37 +120,24 @@ class BoringViewCoordinator: ObservableObject {
         }
         
         selectedScreenUUID = preferredScreenUUID ?? NSScreen.main?.displayUUID ?? ""
-        hudReplacementCancellable = Defaults.publisher(.hudReplacement)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.updateHUDListener() }
-            }
-        updateHUDListener()
+        accessibilityObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refreshHUDListener() }
+        }
+        hudReplacementCancellable = Defaults.publisher(.hudReplacement).sink { [weak self] _ in
+            Task { @MainActor in self?.refreshHUDListener() }
+        }
+        refreshHUDListener()
     }
 
-    private func updateHUDListener() {
-        hudEnableTask?.cancel()
-        hudEnableTask = nil
-
-        guard Defaults[.hudReplacement] else {
-            MediaKeyInterceptor.shared.stop()
-            hudStatus = .off
-            return
+    func refreshHUDListener() {
+        let listener = MediaKeyInterceptor.shared
+        if Defaults[.hudReplacement] && listener.isAccessibilityAuthorized() {
+            listener.start()
+        } else {
+            listener.stop()
         }
-        refreshHUDStatus()
-        hudEnableTask = Task { [weak self] in
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(2)) }
-                catch { return }
-                guard let self, !Task.isCancelled else { return }
-                self.refreshHUDStatus()
-            }
-        }
-    }
-
-    func refreshHUDStatus() {
-        guard Defaults[.hudReplacement] else { return }
-        let status = MediaKeyInterceptor.shared.start()
-        if hudStatus != status { hudStatus = status }
     }
 
     @objc func sneakPeekEvent(_ notification: Notification) {

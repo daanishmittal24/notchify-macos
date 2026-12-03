@@ -7,7 +7,11 @@ import UniformTypeIdentifiers
 struct NotchifyPanel: View {
     @ObservedObject private var timer = NotchifyFocus.shared
     @ObservedObject private var notes = NotchifyNotes.shared
+    @ObservedObject private var coordinator = BoringViewCoordinator.shared
     let albumArtNamespace: Namespace.ID
+    let showsBuddy: Bool
+    let buddyReminder: BuddyReminder?
+    let dismissBuddyReminder: () -> Void
     @EnvironmentObject private var vm: BoringViewModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.showCalendar) private var showCalendar
@@ -50,6 +54,7 @@ struct NotchifyPanel: View {
             HStack(spacing: 3) {
                 ForEach(tabs, id: \.self) { tab in
                     Button {
+                        if vm.panelTab != tab { playHaptic() }
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
                             vm.panelTab = tab
                         }
@@ -67,6 +72,14 @@ struct NotchifyPanel: View {
                     .accessibilityAddTraits(vm.panelTab == tab ? .isSelected : [])
                 }
                 Spacer()
+                if coordinator.hudReplacement, coordinator.sneakPeek.show, let symbol = hudSymbol {
+                    let percent = Int((min(1, max(0, coordinator.sneakPeek.value)) * 100).rounded())
+                    Label("\(percent)%", systemImage: symbol)
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.white.opacity(0.1), in: Capsule())
+                }
                 if showBattery {
                     BoringBatteryView(
                         batteryWidth: 23, isCharging: battery.isCharging,
@@ -87,6 +100,7 @@ struct NotchifyPanel: View {
                 toolbarButton("Close", icon: "xmark") { vm.close() }
             }
             Rectangle().fill(.white.opacity(0.11)).frame(height: 1)
+            buddyAndQuoteRow
             Group {
                 if let message = launchError ?? notes.error {
                     errorPage(message)
@@ -122,8 +136,25 @@ struct NotchifyPanel: View {
 
     @Default(.showMirror) private var showMirror
 
+    private var hudSymbol: String? {
+        switch coordinator.sneakPeek.type {
+        case .volume: coordinator.sneakPeek.value == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill"
+        case .brightness: "sun.max"
+        case .backlight: "keyboard"
+        default: nil
+        }
+    }
+
+    private func playHaptic() {
+        guard Defaults[.enableHaptics] else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
     private func toolbarButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            playHaptic()
+            action()
+        } label: {
             Image(systemName: icon)
                 .font(.callout.weight(.semibold))
                 .frame(width: 25, height: 25)
@@ -164,6 +195,7 @@ struct NotchifyPanel: View {
                 if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) {
                     let name = url.deletingPathExtension().lastPathComponent
                     Button {
+                        playHaptic()
                         NSWorkspace.shared.openApplication(at: url, configuration: .init()) { _, error in
                             if let error { Task { @MainActor in launchError = error.localizedDescription } }
                         }
@@ -204,7 +236,6 @@ struct NotchifyPanel: View {
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if showQuotes { quoteCard }
             if showMusic || showCalendar || showMirror || showFocus || showAppShortcuts {
                 HStack(alignment: .center, spacing: 16) {
                     if showMusic || showCalendar || showMirror {
@@ -255,7 +286,7 @@ struct NotchifyPanel: View {
                     .foregroundStyle(.mint)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-                Button { showTimerSettings.toggle() } label: {
+                Button { playHaptic(); showTimerSettings.toggle() } label: {
                     Image(systemName: "ellipsis.circle")
                         .frame(width: 23, height: 23)
                         .contentShape(Rectangle())
@@ -276,17 +307,17 @@ struct NotchifyPanel: View {
                 .minimumScaleFactor(0.75)
 
             HStack(spacing: 9) {
-                Button { timer.toggle() } label: {
+                Button { playHaptic(); timer.toggle() } label: {
                     Image(systemName: timer.cycle.deadline == nil ? "play.fill" : "pause.fill")
                         .frame(width: 28, height: 26)
                         .background(.mint.opacity(0.16), in: RoundedRectangle(cornerRadius: 7))
                 }
                 .accessibilityLabel(timer.cycle.deadline != nil ? "Pause" : timer.cycle.pausedSeconds != nil ? "Resume" : "Start")
-                Button { timer.reset() } label: {
+                Button { playHaptic(); timer.reset() } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 22, height: 26)
                 }
                 .accessibilityLabel("Reset timer")
-                Button { timer.skip() } label: {
+                Button { playHaptic(); timer.skip() } label: {
                     Image(systemName: "forward.end.fill").frame(width: 22, height: 26)
                 }
                 .accessibilityLabel("Skip phase")
@@ -297,7 +328,7 @@ struct NotchifyPanel: View {
     }
 
     private func shortcut(_ tab: Tab, title: String, detail: String) -> some View {
-        Button { vm.panelTab = tab } label: {
+        Button { playHaptic(); vm.panelTab = tab } label: {
             VStack(alignment: .leading, spacing: 5) {
                 Label(tab.rawValue, systemImage: tab.icon)
                     .font(.caption.weight(.medium)).foregroundStyle(.mint)
@@ -309,6 +340,32 @@ struct NotchifyPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private var buddyAndQuoteRow: some View {
+        if showsBuddy || (vm.panelTab == .home && showQuotes) {
+            HStack(spacing: 10) {
+                if showsBuddy {
+                    NotchifyBuddy(activity: notes.recording ? .listening : notes.error != nil ? .error : nil)
+                        .scaleEffect(1.55)
+                        .frame(width: 54, height: 34)
+                        .background(.mint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                }
+                if vm.panelTab == .home && showQuotes {
+                    quoteCard.layoutPriority(1)
+                } else {
+                    Spacer(minLength: 0)
+                }
+                if showsBuddy, let buddyReminder {
+                    BuddyReminderMessage(reminder: buddyReminder, dismiss: dismissBuddyReminder)
+                        .padding(.leading, 8)
+                        .padding(.trailing, 4)
+                        .background(.white.opacity(0.09), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 3)
+        }
     }
 
     private var quoteCard: some View {
@@ -332,6 +389,7 @@ struct NotchifyPanel: View {
                 .transition(.opacity)
             Spacer()
             Button {
+                playHaptic()
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) {
                     quoteOffset = (quoteOffset + 1) % quotes.count
                 }

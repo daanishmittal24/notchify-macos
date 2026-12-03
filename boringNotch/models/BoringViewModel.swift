@@ -19,7 +19,8 @@ class BoringViewModel: NSObject, ObservableObject {
     }
 
     private var expandedPanelSize: CGSize {
-        panelTab == .shelf ? CGSize(width: openNotchSize.width, height: 250) : openNotchSize
+        guard panelTab == .shelf else { return openNotchSize }
+        return CGSize(width: openNotchSize.width, height: Defaults[.showNotHumanFace] ? 280 : 250)
     }
     private var pointerLeftAt: ContinuousClock.Instant?
 

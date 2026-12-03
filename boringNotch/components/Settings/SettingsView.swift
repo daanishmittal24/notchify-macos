@@ -142,6 +142,9 @@ struct NotchifyFeatureSettings: View {
     @AppStorage("notchify.showReminders") private var reminders = true
     @AppStorage("notchify.showQuotes") private var quotes = true
     @AppStorage("notchify.buddyReminders") private var buddyReminders = true
+    @AppStorage("notchify.buddyMinimumMinutes") private var buddyMinimumMinutes = 25
+    @AppStorage("notchify.buddyMaximumMinutes") private var buddyMaximumMinutes = 35
+    @AppStorage("notchify.buddyDisplaySeconds") private var buddyDisplaySeconds = 24
     @AppStorage("notchify.voiceCapture") private var voiceCapture = true
     @AppStorage("notchify.focusAlerts") private var focusAlerts = true
 
@@ -153,8 +156,24 @@ struct NotchifyFeatureSettings: View {
                 Defaults.Toggle(key: .enableLyrics) { Text("Live lyrics") }
                     .disabled(!music)
                 Defaults.Toggle(key: .showCalendar) { Text("Calendar") }
-                Defaults.Toggle(key: .showNotHumanFace) { Text("Buddy when music is idle") }
-                Toggle("Buddy wellness reminders", isOn: $buddyReminders)
+                Defaults.Toggle(key: .showNotHumanFace) { Text("Show Buddy") }
+            }
+            Section("Buddy reminders") {
+                Toggle("Wellness reminders", isOn: $buddyReminders)
+                Group {
+                    Stepper("Minimum interval · \(buddyMinimumMinutes) min", value: $buddyMinimumMinutes, in: 1...180)
+                        .onChange(of: buddyMinimumMinutes) { _, minimum in
+                            buddyMaximumMinutes = max(minimum, buddyMaximumMinutes)
+                        }
+                    Stepper("Maximum interval · \(buddyMaximumMinutes) min", value: $buddyMaximumMinutes, in: 1...180)
+                        .onChange(of: buddyMaximumMinutes) { _, maximum in
+                            buddyMinimumMinutes = min(maximum, buddyMinimumMinutes)
+                        }
+                    Stepper("Show each reminder for \(buddyDisplaySeconds) sec", value: $buddyDisplaySeconds, in: 5...60)
+                }
+                .disabled(!buddyReminders)
+            }
+            Section("Tools") {
                 Toggle("Pomodoro", isOn: $focus)
                 Toggle("Countdown beside the notch", isOn: $focusCountdown)
                     .disabled(!focus)
@@ -517,36 +536,32 @@ struct HUD: View {
     @Default(.enableGradient) var enableGradient
     @Default(.optionKeyAction) var optionKeyAction
     @ObservedObject var coordinator = BoringViewCoordinator.shared
+    @State private var accessibilityAuthorized = false
     var body: some View {
         Form {
             Section {
                 Defaults.Toggle(key: .hudReplacement) {
                    Text("Replace system HUD")
                 }
-                switch coordinator.hudStatus {
-                case .off:
-                    EmptyView()
-                case .ready:
-                    Label("Media-key listener is active", systemImage: "checkmark.circle")
-                        .foregroundStyle(.secondary)
-                case .needsAccessibility:
-                    Text("Allow the running notchify-macos app in Privacy & Security → Accessibility.")
-                        .foregroundStyle(.secondary)
-                    Button("Open Accessibility settings") {
-                        MediaKeyInterceptor.shared.requestAccessibilityAuthorization()
-                        openPrivacyPane("Accessibility")
+                .help("Allow notchify-macos in System Settings → Privacy & Security")
+
+                if !accessibilityAuthorized {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(coordinator.hudReplacement
+                             ? "Replacement is on and waiting for macOS permission."
+                             : "macOS permission is required before Notchify can replace the system HUD.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 12) {
+                            Button("Request Accessibility") {
+                                MediaKeyInterceptor.shared.requestAccessibilityAuthorization()
+                                refreshAccess()
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
-                case .needsInputMonitoring:
-                    Text("Accessibility is enabled. macOS is asking for Input Monitoring to listen for media keys.")
-                        .foregroundStyle(.secondary)
-                    Button("Open Input Monitoring settings") {
-                        _ = CGRequestListenEventAccess()
-                        openPrivacyPane("ListenEvent")
-                    }
-                case .unavailable:
-                    Text("macOS did not start the media-key listener. Reopen notchify-macos after changing its permissions.")
-                        .foregroundStyle(.secondary)
-                    Button("Check again") { coordinator.refreshHUDStatus() }
+                    .padding(.top, 6)
                 }
                 Picker("Option key behaviour", selection: $optionKeyAction) {
                     ForEach(OptionKeyAction.allCases) { opt in
@@ -592,16 +607,15 @@ struct HUD: View {
         }
         .accentColor(.effectiveAccent)
         .navigationTitle("HUDs")
-        .onAppear { coordinator.refreshHUDStatus() }
+        .onAppear { refreshAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            coordinator.refreshHUDStatus()
+            refreshAccess()
         }
     }
 
-    private func openPrivacyPane(_ pane: String) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_\(pane)") {
-            NSWorkspace.shared.open(url)
-        }
+    private func refreshAccess() {
+        accessibilityAuthorized = MediaKeyInterceptor.shared.isAccessibilityAuthorized()
+        coordinator.refreshHUDListener()
     }
 }
 

@@ -32,6 +32,7 @@ struct ContentView: View {
     @ObservedObject var brightnessManager = BrightnessManager.shared
     @ObservedObject var volumeManager = VolumeManager.shared
     @State private var hoverTask: Task<Void, Never>?
+    @State private var hoverHapticTask: Task<Void, Never>?
     @State private var isHovering: Bool = false
     @State private var anyDropDebounceTask: Task<Void, Never>?
 
@@ -50,7 +51,15 @@ struct ContentView: View {
     @AppStorage("notchify.showFocusCountdown") private var showFocusCountdown = true
     @AppStorage("notchify.buddyReminders") private var buddyRemindersEnabled = true
     @State private var buddyReminder: BuddyReminder?
-    private let buddyReminderWidth: CGFloat = 190
+    @AppStorage("notchify.buddyMinimumMinutes") private var buddyMinimumMinutes = 25
+    @AppStorage("notchify.buddyMaximumMinutes") private var buddyMaximumMinutes = 35
+    @AppStorage("notchify.buddyDisplaySeconds") private var buddyDisplaySeconds = 24
+
+    private var buddyReminderSchedule: [Int] {
+        guard runsBuddyReminders else { return [] }
+        let minimum = min(180, max(1, buddyMinimumMinutes))
+        return [minimum, max(minimum, min(180, buddyMaximumMinutes)), min(60, max(5, buddyDisplaySeconds))]
+    }
 
     // Shared interactive spring for movement/resizing to avoid conflicting animations
     private var animationSpring: Animation? {
@@ -94,7 +103,7 @@ struct ContentView: View {
     }
 
     private var canShowBuddyReminder: Bool {
-        runsBuddyReminders && showsIdleBuddy && musicManager.isPlayerIdle
+        runsBuddyReminders && (showsIdleBuddy || vm.notchState == .open) && musicManager.isPlayerIdle
             && !NotchifyNotes.shared.recording
     }
 
@@ -109,11 +118,12 @@ struct ContentView: View {
 
     private func runBuddyReminders() async {
         buddyReminder = nil
-        guard runsBuddyReminders else { return }
+        let schedule = buddyReminderSchedule
+        guard schedule.count == 3 else { return }
         var last: BuddyReminder?
         do {
             while !Task.isCancelled {
-                try await Task.sleep(for: .seconds(Int.random(in: 25...35) * 60))
+                try await Task.sleep(for: .seconds(Int.random(in: schedule[0]...schedule[1]) * 60))
                 while !canDeliverBuddyReminder {
                     try await Task.sleep(for: .seconds(30))
                 }
@@ -121,7 +131,7 @@ struct ContentView: View {
                 let reminder = BuddyReminder.allCases.filter { $0 != last }.randomElement()
                 buddyReminder = reminder
                 last = reminder
-                try await Task.sleep(for: .seconds(8))
+                try await Task.sleep(for: .seconds(schedule[2]))
                 buddyReminder = nil
             }
         } catch {
@@ -132,11 +142,10 @@ struct ContentView: View {
     private var buddyReminderBubble: some View {
         Group {
             if let buddyReminder, runsBuddyReminders && showsIdleBuddy && musicManager.isPlayerIdle {
-                Label(buddyReminder.rawValue, systemImage: buddyReminder.icon)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                BuddyReminderMessage(reminder: buddyReminder) { self.buddyReminder = nil }
+                    .padding(.leading, 9)
+                    .padding(.trailing, 4)
+                    .fixedSize()
                     .background(alignment: .trailing) {
                         RoundedRectangle(cornerRadius: 2)
                             .fill(.black)
@@ -146,13 +155,11 @@ struct ContentView: View {
                     }
                     .background(.black, in: RoundedRectangle(cornerRadius: 8))
                     .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.14)) }
-                    .frame(width: buddyReminderWidth, alignment: .trailing)
                     .transition(.opacity)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: buddyReminder)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showsIdleBuddy)
-        .allowsHitTesting(false)
     }
 
     private var showsSongPreview: Bool {
@@ -331,7 +338,8 @@ struct ContentView: View {
                 }
             }
         }
-        .task(id: runsBuddyReminders) { await runBuddyReminders() }
+        .onDisappear { hoverHapticTask?.cancel() }
+        .task(id: buddyReminderSchedule) { await runBuddyReminders() }
         .compositingGroup()
         .scaleEffect(
             x: reduceMotion ? 1 : gestureScale,
@@ -473,7 +481,12 @@ struct ContentView: View {
               .animation(reduceMotion ? nil : .easeInOut(duration: 0.24), value: showsSongPreview)
               .zIndex(2)
             if vm.notchState == .open {
-                NotchifyPanel(albumArtNamespace: albumArtNamespace)
+                NotchifyPanel(
+                    albumArtNamespace: albumArtNamespace,
+                    showsBuddy: showNotHumanFace,
+                    buddyReminder: runsBuddyReminders ? buddyReminder : nil,
+                    dismissBuddyReminder: { buddyReminder = nil }
+                )
                 .transition(reduceMotion ? .identity : .asymmetric(
                     insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.11)),
                     removal: .opacity.animation(.easeOut(duration: 0.12))
@@ -619,6 +632,20 @@ struct ContentView: View {
         }
     }
 
+    private func playHoverHaptics() {
+        guard hoverHapticTask == nil else { return }
+        let feedback = NSHapticFeedbackManager.defaultPerformer
+        feedback.perform(.levelChange, performanceTime: .now)
+        hoverHapticTask = Task {
+            for delay in [75, 90] {
+                do { try await Task.sleep(for: .milliseconds(delay)) }
+                catch { return }
+                guard !Task.isCancelled, Defaults[.enableHaptics] else { return }
+                feedback.perform(.levelChange, performanceTime: .now)
+            }
+        }
+    }
+
     // MARK: - Hover Management
 
     private func handleHover(_ hovering: Bool) {
@@ -631,7 +658,7 @@ struct ContentView: View {
             }
             
             if vm.notchState == .closed && Defaults[.enableHaptics] {
-                haptics.toggle()
+                playHoverHaptics()
             }
             
             guard vm.notchState == .closed,
@@ -651,6 +678,8 @@ struct ContentView: View {
                 }
             }
         } else {
+            hoverHapticTask?.cancel()
+            hoverHapticTask = nil
             hoverTask = Task {
                 do {
                     while vm.notchState == .open && vm.isMouseHovering() {

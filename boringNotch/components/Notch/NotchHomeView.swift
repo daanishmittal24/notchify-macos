@@ -161,6 +161,9 @@ struct MusicControlsView: View {
     @State private var dragging: Bool = false
     @State private var lastDragged: Date = .distantPast
     @Default(.enableLyrics) private var lyricsEnabled
+    @State private var showPlainLyrics = false
+    @Default(.useMusicVisualizer) private var showVisualizer
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Default(.musicControlSlots) private var slotConfig
     @Default(.musicControlSlotLimit) private var slotLimit
 
@@ -168,24 +171,78 @@ struct MusicControlsView: View {
         VStack(alignment: .leading) {
             songInfoAndSlider
             slotToolbar
-            if lyricsEnabled && !musicManager.syncedLyrics.isEmpty {
-                NotchifyLiveLyrics()
+                .offset(y: 6)
+            if lyricsEnabled {
+                lyricsRow
+                    .font(.caption)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: 17)
                     .padding(.leading, 5)
+                    .onChange(of: musicManager.songTitle) { showPlainLyrics = false }
             }
         }
         .buttonStyle(PlainButtonStyle())
     }
 
+    @ViewBuilder
+    private var lyricsRow: some View {
+        if !musicManager.syncedLyrics.isEmpty {
+            NotchifyLiveLyrics()
+        } else if musicManager.isFetchingLyrics {
+            Text("Looking up lyrics…").foregroundStyle(.secondary)
+        } else if !musicManager.currentLyrics.isEmpty {
+            Button("Read unsynced lyrics") { showPlainLyrics = true }
+                .foregroundStyle(.mint)
+                .popover(isPresented: $showPlainLyrics, arrowEdge: .bottom) {
+                    ScrollView {
+                        Text(musicManager.currentLyrics)
+                            .font(.body)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                    .frame(width: 320, height: 230)
+                    .onAppear { SharingStateManager.shared.beginInteraction() }
+                    .onDisappear { SharingStateManager.shared.endInteraction() }
+                }
+        } else if musicManager.lyricsLookupFailed {
+            Button("Couldn’t load lyrics · Retry") { musicManager.retryLyricsLookup() }
+                .foregroundStyle(.secondary)
+        } else if !musicManager.songTitle.isEmpty {
+            Text("Lyrics unavailable for this track").foregroundStyle(.secondary)
+        }
+    }
+
     private var songInfoAndSlider: some View {
         GeometryReader { geo in
             VStack(alignment: .leading, spacing: 4) {
-                songInfo(width: geo.size.width)
+                HStack(spacing: 9) {
+                    songInfo(width: max(0, geo.size.width - (showVisualizer ? 41 : 0)))
+                    if showVisualizer { playbackSpectrum }
+                }
                 musicSlider
             }
         }
         .padding(.top, 10)
         .padding(.leading, 5)
+    }
+
+    private var playbackSpectrum: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !musicManager.isPlaying || reduceMotion)) { timeline in
+            let active = musicManager.isPlaying && !reduceMotion
+            let time = timeline.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .center, spacing: 3) {
+                ForEach(0..<5, id: \.self) { index in
+                    let wave = (1 + sin(time * (4 + Double(index) * 0.42) + Double(index) * 1.45)) / 2
+                    Capsule()
+                        .fill(musicManager.isPlaying ? Color.mint : Color.secondary.opacity(0.5))
+                        .frame(width: 4, height: active ? 3 + wave * 14 : 4)
+                }
+            }
+            .frame(width: 32, height: 20)
+        }
+        .accessibilityHidden(true)
     }
 
     private func songInfo(width: CGFloat) -> some View {
