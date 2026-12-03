@@ -31,4 +31,4 @@ Open [notchify-macos.xcodeproj](notchify-macos.xcodeproj) in Xcode, resolve the 
 
 ## License and credits
 
-Licensed under [GPL-3.0](LICENSE). This project is a modified fork of [boring.notch v2.7.3](https://github.com/TheBoredTeam/boring.notch/tree/v2.7.3). See the [upstream credits and modification notice](NOTICE.md) and [third-party licenses](THIRD_PARTY_LICENSES).
+Licensed under [GPL-3.0](LICENSE). See the [upstream credits and modification notice](NOTICE.md) and [third-party licenses](THIRD_PARTY_LICENSES).

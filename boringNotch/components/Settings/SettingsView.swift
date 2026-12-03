@@ -537,6 +537,8 @@ struct HUD: View {
     @Default(.optionKeyAction) var optionKeyAction
     @ObservedObject var coordinator = BoringViewCoordinator.shared
     @State private var accessibilityAuthorized = false
+    @State private var listenerActive = false
+    private let permissionRefresh = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     var body: some View {
         Form {
             Section {
@@ -559,9 +561,24 @@ struct HUD: View {
                                 refreshAccess()
                             }
                             .buttonStyle(.borderedProminent)
+                            Button("Open Accessibility Settings") {
+                                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }
                         }
+                        Text("If Notchify already appears enabled, remove the old entry and add the copy you’re running.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(Bundle.main.bundlePath)
+                            .font(.caption)
+                            .textSelection(.enabled)
                     }
                     .padding(.top, 6)
+                } else if coordinator.hudReplacement {
+                    Label(listenerActive ? "Media key listener active" : "Accessibility granted · media key listener unavailable",
+                          systemImage: listenerActive ? "checkmark.circle" : "exclamationmark.circle")
+                        .foregroundStyle(.secondary)
                 }
                 Picker("Option key behaviour", selection: $optionKeyAction) {
                     ForEach(OptionKeyAction.allCases) { opt in
@@ -608,14 +625,16 @@ struct HUD: View {
         .accentColor(.effectiveAccent)
         .navigationTitle("HUDs")
         .onAppear { refreshAccess() }
+        .onReceive(permissionRefresh) { _ in refreshAccess() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAccess()
         }
     }
 
     private func refreshAccess() {
-        accessibilityAuthorized = MediaKeyInterceptor.shared.isAccessibilityAuthorized()
         coordinator.refreshHUDListener()
+        accessibilityAuthorized = MediaKeyInterceptor.shared.isAccessibilityAuthorized()
+        listenerActive = MediaKeyInterceptor.shared.isListening
     }
 }
 

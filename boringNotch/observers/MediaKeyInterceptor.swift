@@ -29,8 +29,14 @@ final class MediaKeyInterceptor {
         return AXIsProcessTrusted()
     }
 
+    var isListening: Bool {
+        guard let eventTap else { return false }
+        return CGEvent.tapIsEnabled(tap: eventTap)
+    }
+
     func start() {
-        guard eventTap == nil, isAccessibilityAuthorized() else { return }
+        guard isAccessibilityAuthorized(), !isListening else { return }
+        stop()
 
         let mask = (1 << kSystemDefinedEventType.rawValue)
         eventTap = CGEvent.tapCreate(
@@ -41,15 +47,24 @@ final class MediaKeyInterceptor {
             callback: { _, type, cgEvent, userInfo in
                 guard let userInfo else { return Unmanaged.passRetained(cgEvent) }
                 let interceptor = Unmanaged<MediaKeyInterceptor>.fromOpaque(userInfo).takeUnretainedValue()
+                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                    if let tap = interceptor.eventTap, Defaults[.hudReplacement] {
+                        CGEvent.tapEnable(tap: tap, enable: true)
+                    }
+                    return Unmanaged.passRetained(cgEvent)
+                }
                 return interceptor.handleSystemDefined(event: cgEvent)
             },
             userInfo: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque())
         )
-        if let eventTap {
-            runLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0)
-            if let runLoopSource { CFRunLoopAddSource(CFRunLoopGetMain(), runLoopSource, .commonModes) }
-            CGEvent.tapEnable(tap: eventTap, enable: true)
+        guard let eventTap,
+              let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, eventTap, 0) else {
+            stop()
+            return
         }
+        runLoopSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: eventTap, enable: true)
     }
 
     func stop() {

@@ -1,6 +1,6 @@
 # notchify-macos
 
-Notchify is based on boring.notch v2.7.3 and retains its GPL-3.0 license and upstream notices.
+Notchify is licensed under GPL-3.0. See [upstream attribution and modification notices](NOTICE.md).
 
 ## Build locally
 
