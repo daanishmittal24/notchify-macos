@@ -19,11 +19,13 @@ Hover over the notch to open your dashboard. Collapse it to leave room for Buddy
 | Quick actions | See your calendar, pin apps, and drop files into the Shelf to share them with AirDrop. |
 | System HUD | Optionally use the notch for volume and brightness. macOS must grant the running app permission to handle media keys. |
 
-## Install
+## Install and open for the first time
 
-1. Open the DMG and drag **notchify-macos** to **Applications**.
-2. Launch the app and hover over the notch. Open **Settings → Features** to choose what appears.
-3. Grant permissions for the features you use. This is an ad-hoc-signed development build. macOS may require permission again after an update.
+1. Open the DMG from [GitHub Releases](https://github.com/daanishmittal24/notchify-macos/releases/latest) and drag **notchify-macos** to **Applications**.
+2. Open **notchify-macos** from Applications. The GitHub build is ad hoc signed, and macOS may show “Apple could not verify” because Apple hasn’t notarized it.
+3. If you trust the download and want to continue, click **Done**, then open **System Settings → Privacy & Security**. Scroll to **Security** and click **Open Anyway** next to the Notchify message.
+4. Confirm the prompt and authenticate if asked. If **Open Anyway** is missing, try opening the app again and return to Privacy & Security. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
+5. Hover over the notch and open **Settings → Features** to choose what appears. Grant only the permissions for features you use. macOS may ask again after an update.
 
 ## Build from source
 
