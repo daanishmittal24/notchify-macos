@@ -8,6 +8,12 @@ Hover over the notch to open your dashboard. Collapse it to leave room for Buddy
 
 [Download the latest DMG](https://github.com/daanishmittal24/notchify-macos/releases/latest) · [Build from source](#build-from-source)
 
+## Notchify on macOS
+
+![Notchify’s expanded Shelf with the Home, Notes, Reminders, and Shelf tabs, Music Buddy, and AirDrop](docs/media/notchify-shelf.jpg)
+
+The Shelf in the running macOS app.
+
 ## Launch video
 
 [![Animated Notchify launch demo showing Buddy, the music player, Pomodoro, voice notes, and Reminders](docs/media/notchify-launch.gif)](https://github.com/daanishmittal24/notchify-macos/releases/download/v2.8.28/notchify-macos-launch.mp4)
